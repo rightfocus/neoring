@@ -1,0 +1,348 @@
+// NeoRing Link: принимает голосовые сообщения с телефона по Wi-Fi и сохраняет их на компьютере.
+// Код рассчитан на компилятор C# 5, встроенный в Windows (см. build.ps1).
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
+using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Effects;
+using System.Windows.Media.Imaging;
+using System.Windows.Shapes;
+using System.Windows.Threading;
+using Microsoft.Win32;
+using WF = System.Windows.Forms;
+using IOPath = System.IO.Path;
+using Path = System.Windows.Shapes.Path;
+
+[assembly: AssemblyTitle("NeoRing Link")]
+[assembly: AssemblyProduct("NeoRing Link")]
+[assembly: AssemblyVersion("1.0.0.0")]
+[assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
+
+namespace NeoRingLink
+{
+    static class Store
+    {
+        public static readonly string Exe = Assembly.GetExecutingAssembly().Location;
+        public static string Home = IOPath.GetDirectoryName(Exe);
+        public static string Voice = IOPath.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "NeoRing Голосовые");
+        const string Alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // 32 знака, без похожих I, O, 0, 1
+        const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+        static readonly object gate = new object();
+        static HashSet<string> seen;
+
+        static string CodeFile { get { return IOPath.Combine(Home, "NeoRingLink.key"); } }
+        static string SeenFile { get { return IOPath.Combine(Home, "NeoRingLink.received"); } }
+
+        // Код хранится зашифрованным под учётной записью Windows.
+        public static string LoadCode()
+        {
+            if (File.Exists(CodeFile))
+                try { return Encoding.ASCII.GetString(ProtectedData.Unprotect(File.ReadAllBytes(CodeFile), null, DataProtectionScope.CurrentUser)); }
+                catch (CryptographicException) { }
+            return NewCode();
+        }
+        public static string NewCode()
+        {
+            var b = new byte[12];
+            using (var r = RandomNumberGenerator.Create()) r.GetBytes(b);
+            string code = new string(b.Select(x => Alphabet[x & 31]).ToArray());
+            File.WriteAllBytes(CodeFile, ProtectedData.Protect(Encoding.ASCII.GetBytes(code), null, DataProtectionScope.CurrentUser));
+            return code;
+        }
+
+        static string OffFile { get { return IOPath.Combine(Home, "NeoRingLink.nomouse"); } }
+        public static void LoadAllowed() { Remote.Allowed = !File.Exists(OffFile); }
+        public static void SaveAllowed() { if (Remote.Allowed) File.Delete(OffFile); else File.WriteAllText(OffFile, ""); }
+
+        // Возвращает путь нового файла или null, если эта запись уже была принята раньше.
+        public static string Save(string id, string name, byte[] data, int from)
+        {
+            lock (gate)
+            {
+                if (seen == null) seen = new HashSet<string>(File.Exists(SeenFile) ? File.ReadAllLines(SeenFile) : new string[0]);
+                if (seen.Contains(id)) return null;
+                foreach (char c in IOPath.GetInvalidFileNameChars()) name = name.Replace(c, '-');
+                name = IOPath.GetFileNameWithoutExtension(name).Trim(' ', '.');
+                if (name.Length == 0) name = "Запись";
+                if (name.Length > 80) name = name.Substring(0, 80);
+                Directory.CreateDirectory(Voice);
+                string b = IOPath.Combine(Voice, "Голос " + name), p = b + ".m4a";
+                for (int i = 2; File.Exists(p); i++) p = b + " (" + i + ").m4a";
+                string tmp = p + ".tmp";
+                using (var f = File.Create(tmp)) { f.Write(data, from, data.Length - from); f.Flush(true); }
+                File.Move(tmp, p);
+                File.AppendAllText(SeenFile, id + "\r\n");
+                seen.Add(id);
+                return p;
+            }
+        }
+        public static bool AutoStart
+        {
+            get { using (var k = Registry.CurrentUser.OpenSubKey(RunKey)) return k != null && k.GetValue("NeoRingLink") != null; }
+            set
+            {
+                using (var k = Registry.CurrentUser.CreateSubKey(RunKey))
+                    if (value) k.SetValue("NeoRingLink", "\"" + Exe + "\" --tray"); else k.DeleteValue("NeoRingLink", false);
+            }
+        }
+    }
+
+    // Протокол описан в phone/src/com/neoring/phone/Proto.java, обе стороны должны совпадать.
+    class Server
+    {
+        public const int Port = 47800, MaxBody = 64 * 1024 * 1024;
+        class Keys { public byte[] Enc, Mac; }
+        volatile Keys keys;
+        readonly SemaphoreSlim slots = new SemaphoreSlim(4);
+        TcpListener tcp; UdpClient udp;
+        public Action<string> Received = delegate { };
+        public Action Contact = delegate { };
+
+        public void SetCode(string code)
+        {
+            using (var k = new Rfc2898DeriveBytes(Encoding.ASCII.GetBytes(code), Encoding.ASCII.GetBytes("NeoRingLink"), 100000, HashAlgorithmName.SHA256))
+                keys = new Keys { Enc = k.GetBytes(32), Mac = k.GetBytes(32) };
+        }
+        public void Start(IPAddress on)
+        {
+            tcp = new TcpListener(on, Port); tcp.Server.ExclusiveAddressUse = true; tcp.Start();
+            udp = new UdpClient(new IPEndPoint(on, Port));
+            udp.Client.IOControl(-1744830452, new byte[4], null); // не падать, если телефон уже закрыл порт
+            Run(AcceptLoop); Run(FindLoop);
+        }
+        static void Run(ThreadStart a) { new Thread(a) { IsBackground = true }.Start(); }
+        void AcceptLoop()
+        {
+            while (true)
+            {
+                slots.Wait();
+                TcpClient c;
+                try { c = tcp.AcceptTcpClient(); } catch (SocketException) { slots.Release(); Thread.Sleep(200); continue; }
+                Run(delegate
+                {
+                    try { using (c) Serve(c); }
+                    catch (IOException) { } catch (SocketException) { } catch (ObjectDisposedException) { }
+                    catch (Exception ex) { Debug.WriteLine(ex); }
+                    finally { slots.Release(); }
+                });
+            }
+        }
+        void FindLoop()
+        {
+            while (true)
+                try
+                {
+                    var from = new IPEndPoint(IPAddress.Any, 0);
+                    byte[] q = udp.Receive(ref from);
+                    if (q.Length != 20 || Encoding.ASCII.GetString(q, 0, 4) != "NRLQ") continue;
+                    byte[] head = { (byte)'N', (byte)'R', (byte)'L', (byte)'A' };
+                    byte[] a = Join(head, Mac(keys.Mac, head, q.Skip(4).ToArray()));
+                    udp.Send(a, a.Length, from);
+                }
+                catch (SocketException) { Thread.Sleep(50); }
+        }
+
+        static byte[] Join(params byte[][] p) { return p.SelectMany(x => x).ToArray(); }
+        static byte[] Mac(byte[] key, params byte[][] parts)
+        {
+            using (var h = new HMACSHA256(key))
+            {
+                foreach (var p in parts) h.TransformBlock(p, 0, p.Length, null, 0);
+                h.TransformFinalBlock(new byte[0], 0, 0);
+                return h.Hash;
+            }
+        }
+        static bool Same(byte[] a, byte[] b) { int d = a.Length ^ b.Length; for (int i = 0; i < a.Length && i < b.Length; i++) d |= a[i] ^ b[i]; return d == 0; }
+        static byte[] Read(Stream s, int n, Stopwatch t)
+        {
+            // Память растёт по мере прихода данных, а не по обещанию из заголовка.
+            var m = new MemoryStream(Math.Min(n, 65536)); var buf = new byte[65536];
+            while (n > 0)
+            {
+                if (t.Elapsed.TotalMinutes > 5) throw new IOException("timeout");
+                int k = s.Read(buf, 0, Math.Min(n, buf.Length));
+                if (k <= 0) throw new EndOfStreamException();
+                m.Write(buf, 0, k); n -= k;
+            }
+            return m.ToArray();
+        }
+        static byte[] Crypt(ICryptoTransform t, byte[] d) { using (t) return t.TransformFinalBlock(d, 0, d.Length); }
+
+        void Serve(TcpClient c)
+        {
+            c.ReceiveTimeout = c.SendTimeout = 15000;
+            Keys k = keys; var s = c.GetStream(); var time = Stopwatch.StartNew();
+            byte[] head = Read(s, 25, time); // NRL1, тип, iv, длина
+            if (Encoding.ASCII.GetString(head, 0, 4) != "NRL1") return;
+            int len = head[21] << 24 | head[22] << 16 | head[23] << 8 | head[24];
+            if (len < 16 || len > MaxBody || len % 16 != 0) return;
+            byte[] body = Read(s, len, time), mac = Read(s, 32, time), iv = head.Skip(5).Take(16).ToArray();
+            if (!Same(mac, Mac(k.Mac, head, body))) { byte[] no = Encoding.ASCII.GetBytes("NRLX"); s.Write(no, 0, 4); return; }
+            using (var aes = Aes.Create())
+            {
+                aes.Key = k.Enc; aes.IV = iv;
+                byte[] p = Crypt(aes.CreateDecryptor(), body); body = null;
+                byte[] answer = Encoding.ASCII.GetBytes("OK"), nonce = null;
+                Contact();
+                if (head[4] == 3)
+                {
+                    if (Remote.Allowed) { nonce = new byte[16]; using (var g = RandomNumberGenerator.Create()) g.GetBytes(nonce); answer = answer.Concat(nonce).ToArray(); }
+                    else answer = Encoding.UTF8.GetBytes("ERR Управление выключено на компьютере");
+                }
+                if (head[4] == 2)
+                    try
+                    {
+                        string id = BitConverter.ToString(p, 0, 16).Replace("-", "");
+                        int n = p[16] << 8 | p[17];
+                        string file = Store.Save(id, Encoding.UTF8.GetString(p, 18, n), p, 18 + n);
+                        if (file != null) Received(file);
+                    }
+                    catch (Exception ex) { answer = Encoding.UTF8.GetBytes("ERR " + ex.Message); }
+                aes.GenerateIV();
+                byte[] e = Crypt(aes.CreateEncryptor(), answer);
+                byte[] h = Join(new byte[] { (byte)'N', (byte)'R', (byte)'L', (byte)'1', (byte)(head[4] | 0x80) }, aes.IV, new byte[] { 0, 0, (byte)(e.Length >> 8), (byte)e.Length });
+                byte[] all = Join(h, e, Mac(k.Mac, iv, h, e));
+                s.Write(all, 0, all.Length);
+                if (nonce != null) Remote.Serve(c, new Channel(s, k.Mac, iv, nonce));
+            }
+        }
+    }
+
+    class LinkWindow : Window
+    {
+        static readonly Brush Cy = Br(0x22, 0xE6, 0xFF), Mg = Br(0xFF, 0x3D, 0xA8), Soft = Br(0xD8, 0xF6, 0xFF), Dim = Br(0x8F, 0xB4, 0xC8), Dark = Br(0x11, 0x1A, 0x2B);
+        readonly TextBlock code = new TextBlock { FontSize = 34, Foreground = Brushes.White, FontFamily = new FontFamily("Consolas"), HorizontalAlignment = HorizontalAlignment.Center };
+        readonly TextBlock status = new TextBlock { TextWrapping = TextWrapping.Wrap, Foreground = Cy, Margin = new Thickness(0, 14, 0, 0) };
+        public bool Quit;
+
+        static Brush Br(byte r, byte g, byte b) { var x = new SolidColorBrush(Color.FromRgb(r, g, b)); x.Freeze(); return x; }
+        static TextBlock Text(string s, Brush b, double size, double top) { return new TextBlock { Text = s, Foreground = b, FontSize = size, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, top, 0, 0) }; }
+        static Button Btn(string s, RoutedEventHandler h)
+        {
+            var b = new Button { Content = s, Foreground = Cy, Background = Dark, BorderBrush = Cy, Padding = new Thickness(14, 7, 14, 7), Margin = new Thickness(0, 0, 10, 0), Cursor = Cursors.Hand };
+            b.Click += h; return b;
+        }
+        public LinkWindow(string first, Func<string> renew)
+        {
+            Title = "NeoRing Link"; Width = 500; SizeToContent = SizeToContent.Height; WindowStyle = WindowStyle.None; AllowsTransparency = true; Background = Brushes.Transparent;
+            ResizeMode = ResizeMode.CanMinimize; WindowStartupLocation = WindowStartupLocation.CenterScreen; FontFamily = new FontFamily("Bahnschrift, Segoe UI"); FontSize = 14;
+            var frame = new Path { Fill = Br(9, 13, 24), Stroke = Cy, StrokeThickness = 1.5, Effect = new DropShadowEffect { Color = Color.FromRgb(0x22, 0xE6, 0xFF), BlurRadius = 16, ShadowDepth = 0 } };
+            SizeChanged += delegate
+            {
+                double w = ActualWidth - 14, h = ActualHeight - 14, l = 14, c = 22;
+                var f = new PathFigure { StartPoint = new Point(l + c, l), IsClosed = true };
+                f.Segments.Add(new PolyLineSegment(new[] { new Point(w, l), new Point(w, h - c), new Point(w - c, h), new Point(l, h), new Point(l, l + c) }, true));
+                frame.Data = new PathGeometry(new[] { f });
+            };
+            var close = Btn("✕", delegate { Close(); }); close.Margin = new Thickness(0); close.Padding = new Thickness(9, 3, 9, 3); close.ToolTip = "Свернуть в трей";
+            System.Windows.Automation.AutomationProperties.SetName(close, "Свернуть в трей");
+            DockPanel.SetDock(close, Dock.Right);
+            var bar = new DockPanel { Background = Brushes.Transparent };
+            bar.Children.Add(close); bar.Children.Add(Text("NeoRing Link", Brushes.White, 20, 0));
+            bar.MouseLeftButtonDown += delegate(object o, MouseButtonEventArgs e) { if (e.ButtonState == MouseButtonState.Pressed) DragMove(); };
+
+            ShowCode(first);
+            var buttons = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 18, 0, 0) };
+            buttons.Children.Add(Btn("Открыть папку с записями", delegate { try { Directory.CreateDirectory(Store.Voice); Process.Start(Store.Voice); } catch (Exception ex) { Say(ex.Message); } }));
+            buttons.Children.Add(Btn("Новый код", delegate
+            {
+                if (MessageBox.Show(this, "Телефон отключится, пока вы не введёте на нём новый код. Сменить?", "NeoRing Link", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
+                try { ShowCode(renew()); Say("Код изменён. Введите его на телефоне."); } catch (Exception ex) { Say(ex.Message); }
+            }));
+            var auto = new CheckBox { Content = "Запускать вместе с Windows", Foreground = Soft, Margin = new Thickness(0, 16, 0, 0), IsChecked = Store.AutoStart };
+            auto.Click += delegate { try { Store.AutoStart = auto.IsChecked == true; } catch (Exception ex) { Say(ex.Message); } };
+
+            var mouse = new CheckBox { Content = "Разрешить управлять мышью и клавиатурой с телефона", Foreground = Soft, Margin = new Thickness(0, 10, 0, 0), IsChecked = Remote.Allowed };
+            mouse.Click += delegate { Remote.Allowed = mouse.IsChecked == true; if (!Remote.Allowed) Remote.Stop(); try { Store.SaveAllowed(); } catch (Exception ex) { Say(ex.Message); } };
+
+            var p = new StackPanel { Margin = new Thickness(42, 32, 42, 40) };
+            p.Children.Add(bar);
+            p.Children.Add(Text("Код для телефона", Dim, 13, 18));
+            p.Children.Add(new Border { BorderBrush = Mg, BorderThickness = new Thickness(1), Background = Dark, Padding = new Thickness(8, 10, 8, 10), Margin = new Thickness(0, 6, 0, 0), Child = code });
+            p.Children.Add(Text("В приложении NeoRing на телефоне откройте «Связь» и введите этот код. Телефон и компьютер должны быть в одной сети Wi-Fi.", Soft, 14, 12));
+            p.Children.Add(Text("Если телефон не находит компьютер сам, укажите адрес: " + Addresses(), Dim, 13, 10));
+            p.Children.Add(Text("Записи сохраняются в: " + Store.Voice, Dim, 13, 6));
+            p.Children.Add(status); p.Children.Add(buttons); p.Children.Add(auto); p.Children.Add(mouse);
+            var root = new Grid(); root.Children.Add(frame); root.Children.Add(p); Content = root;
+            Closing += delegate(object o, System.ComponentModel.CancelEventArgs e) { if (!Quit) { e.Cancel = true; Hide(); } };
+        }
+        void ShowCode(string c) { code.Text = c.Substring(0, 4) + "-" + c.Substring(4, 4) + "-" + c.Substring(8, 4); }
+        public void Say(string s) { status.Text = s; }
+        static string Addresses()
+        {
+            // Адаптеры со шлюзом: без виртуальных сетей.
+            var l = NetworkInterface.GetAllNetworkInterfaces().Where(n => n.OperationalStatus == OperationalStatus.Up && n.GetIPProperties().GatewayAddresses.Any(g => g.Address.AddressFamily == AddressFamily.InterNetwork && !g.Address.Equals(IPAddress.Any)))
+                .SelectMany(n => n.GetIPProperties().UnicastAddresses).Where(a => a.Address.AddressFamily == AddressFamily.InterNetwork).Select(a => a.Address.ToString()).ToArray();
+            return l.Length == 0 ? "сеть не найдена" : string.Join(" или ", l);
+        }
+    }
+
+    static class App
+    {
+        [STAThread]
+        static void Main(string[] args)
+        {
+            // --test <папка> <код>: только для проверки, слушает лишь этот компьютер и ничего не меняет в настройках.
+            bool test = args.Length >= 3 && args[0] == "--test", mine;
+            if (test) { Store.Home = args[1]; Store.Voice = IOPath.Combine(args[1], "voice"); Input.LogFile = IOPath.Combine(args[1], "input.log"); File.WriteAllText(Input.LogFile, "selftest " + Input.SelfTest() + "\r\n"); }
+            using (var signal = new EventWaitHandle(false, EventResetMode.AutoReset, test ? "NeoRingLink.Test" : "NeoRingLink.Show", out mine))
+            {
+                if (!mine) { signal.Set(); return; }
+                var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+                Store.LoadAllowed();
+                var server = new Server(); string code;
+                try
+                {
+                    code = test ? args[2] : Store.LoadCode();
+                    server.SetCode(code);
+                    server.Start(test ? IPAddress.Loopback : IPAddress.Any);
+                }
+                catch (Exception ex) { MessageBox.Show("Не удалось запустить приём записей: " + ex.Message, "NeoRing Link"); return; }
+                var win = new LinkWindow(code, delegate { string c = Store.NewCode(); server.SetCode(c); Remote.Stop(); return c; });
+                win.Say("Жду телефон…");
+                if (test && args.Length == 4)
+                {
+                    win.Show();
+                    var tm = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+                    tm.Tick += delegate
+                    {
+                        tm.Stop();
+                        var bmp = new RenderTargetBitmap((int)win.ActualWidth, (int)win.ActualHeight, 96, 96, PixelFormats.Pbgra32); bmp.Render(win);
+                        var enc = new PngBitmapEncoder(); enc.Frames.Add(BitmapFrame.Create(bmp));
+                        using (var f = File.Create(args[3])) enc.Save(f);
+                        app.Shutdown();
+                    };
+                    tm.Start(); win.Quit = true; app.Run(); return;
+                }
+                var tray = new WF.NotifyIcon { Text = "NeoRing Link: приём записей с телефона", Icon = System.Drawing.Icon.ExtractAssociatedIcon(Store.Exe), Visible = !test };
+                Action show = delegate { win.Show(); win.WindowState = WindowState.Normal; win.Activate(); };
+                var menu = new WF.ContextMenuStrip();
+                menu.Items.Add("Код и настройки", null, delegate { show(); });
+                menu.Items.Add("Папка с записями", null, delegate { try { Directory.CreateDirectory(Store.Voice); Process.Start(Store.Voice); } catch (Exception ex) { win.Say(ex.Message); show(); } });
+                menu.Items.Add("Выход", null, delegate { win.Quit = true; app.Shutdown(); });
+                tray.ContextMenuStrip = menu; tray.DoubleClick += delegate { show(); };
+                server.Contact = delegate { app.Dispatcher.BeginInvoke(new Action(delegate { win.Say("Телефон подключён, " + DateTime.Now.ToString("HH:mm")); })); };
+                server.Received = delegate(string f)
+                {
+                    app.Dispatcher.BeginInvoke(new Action(delegate { win.Say("Получена запись: " + IOPath.GetFileName(f)); if (!test) tray.ShowBalloonTip(4000, "Новое голосовое сообщение", IOPath.GetFileName(f), WF.ToolTipIcon.None); }));
+                };
+                ThreadPool.RegisterWaitForSingleObject(signal, delegate { app.Dispatcher.BeginInvoke(show); }, null, -1, false);
+                if (!test && !args.Contains("--tray")) show();
+                app.Run();
+                tray.Visible = false; tray.Dispose();
+            }
+        }
+    }
+}
