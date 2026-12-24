@@ -4,6 +4,8 @@
 
 ![Настройки и кольцо](docs/settings.png)
 
+**[Скачать NeoRing.exe](https://github.com/rightfocus/neoring/releases/latest/download/NeoRing.exe)** — бесплатно для всех.
+
 ## Возможности
 
 - **Кольцо вокруг курсора**: до 9 секторов, для каждого можно выбрать значок, название и действие.
@@ -57,3 +59,7 @@ powershell -ExecutionPolicy Bypass -File src\build.ps1
 | `src/Life.cs` | Заметки и ИИ |
 | `src/Browser.cs` | Рабочие области |
 | `src/build.ps1` | Сборка |
+
+## Лицензия
+
+[MIT](LICENSE): программой можно бесплатно пользоваться, менять её и делиться ею.
