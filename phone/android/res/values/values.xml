@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="keys_about">Нажмите обе кнопки громкости вместе, чтобы открыть кольцо NeoRing. Служба видит нажатия аппаратных кнопок. Снимок экрана она делает, только когда вы выбираете «Скриншот» в кольце, и отправляет его на ваш компьютер.</string>
     <style name="Neo" parent="android:Theme.Material.NoActionBar">
         <item name="android:colorAccent">#22E6FF</item>
         <item name="android:windowBackground">#090D18</item>

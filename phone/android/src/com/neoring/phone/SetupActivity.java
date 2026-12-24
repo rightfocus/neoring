@@ -2,11 +2,15 @@ package com.neoring.phone;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.StatusBarManager;
+import android.content.ComponentName;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.Icon;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
 import android.text.InputType;
@@ -22,8 +26,8 @@ public class SetupActivity extends Activity {
     private static final int CY = 0xFF22E6FF, MG = 0xFFFF3DA8, SOFT = 0xFFD8F6FF, DIM = 0xFF8FB4C8;
     private LinearLayout box;
     private EditText code, address;
-    private TextView link, mic, keys;
-    private Button micBtn, keysBtn, appBtn;
+    private TextView link, mic, tile;
+    private Button micBtn;
 
     private int dp(float v) { return Math.round(v * getResources().getDisplayMetrics().density); }
     private <T extends View> T add(T v, int top) {
@@ -57,7 +61,7 @@ public class SetupActivity extends Activity {
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(22), dp(20), dp(22), dp(28));
         text("NeoRing", 28, 0xFFFFFFFF, 0).setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        text("Нажмите обе кнопки громкости вместе, и поверх любой программы откроется кольцо.", 15, SOFT, 6);
+        text("Кольцо открывается поверх любой программы: плиткой в шторке или иконкой «NeoRing Кольцо».", 15, SOFT, 6);
 
         text("1. Компьютер", 19, CY, 26);
         text("Запустите на компьютере NeoRingLink и введите код из его окна. Телефон и компьютер должны быть в одной сети Wi-Fi.", 14, SOFT, 4);
@@ -72,12 +76,15 @@ public class SetupActivity extends Activity {
         mic = text("", 14, SOFT, 4);
         micBtn = button("Разрешить микрофон", CY, v -> requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 1));
 
-        text("3. Кнопки громкости", 19, CY, 26);
-        keys = text("", 14, SOFT, 4);
-        keysBtn = button("Открыть специальные возможности", CY, v -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
-        appBtn = button("Открыть сведения о приложении", CY, v -> startActivity(appInfo()));
+        text("3. Как открыть кольцо", 19, CY, 26);
+        text("• Плитка: опустите шторку двумя пальцами и нажмите «NeoRing». Если плитки нет, " + (Build.VERSION.SDK_INT >= 33 ? "добавьте её кнопкой ниже." : "нажмите карандаш в шторке и перетащите «NeoRing» к остальным.")
+                + " Новая плитка может оказаться на второй странице шторки: пролистните влево. Карандаш позволяет перенести её в начало."
+                + "\n• Иконка «NeoRing Кольцо»: найдите её среди программ и перетащите на домашний экран."
+                + "\n\nЧтобы закрыть кольцо или закончить запись, нажмите плитку ещё раз.", 14, SOFT, 4);
+        if (Build.VERSION.SDK_INT >= 33) button("Добавить плитку в шторку", CY, v -> addTile());
+        tile = text("", 14, DIM, 8);
 
-        text("Проверка", 19, CY, 26);
+        text("Разделы", 19, CY, 26);
         button("Показать кольцо", MG, v -> startActivity(new Intent(this, RingActivity.class)));
 
         button("Открыть общую память", MG, v -> startActivity(new Intent(this, MemoryActivity.class)));
@@ -90,6 +97,14 @@ public class SetupActivity extends Activity {
         s.addView(box);
         setContentView(s);
     }
+    private void addTile() {
+        if (Build.VERSION.SDK_INT < 33) return;
+        getSystemService(StatusBarManager.class).requestAddTileService(new ComponentName(this, RingTile.class), "NeoRing", Icon.createWithResource(this, R.drawable.ic_tile), getMainExecutor(), r ->
+                tile.setText(r == StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED ? "Готово: плитка добавлена."
+                        : r == StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED ? "Плитка уже есть в шторке."
+                        : r == StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_NOT_ADDED ? "Плитка не добавлена."
+                        : "Телефон не смог добавить плитку. Нажмите карандаш в шторке и перетащите «NeoRing» к остальным."));
+    }
     private Intent appInfo() { return new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", getPackageName(), null)); }
 
     @Override protected void onResume() {
@@ -97,12 +112,6 @@ public class SetupActivity extends Activity {
         boolean m = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
         mic.setText(m ? "Готово: микрофон разрешён." : "Нужен, чтобы записывать голос. Запись идёт, только пока открыто кольцо.");
         micBtn.setVisibility(m ? View.GONE : View.VISIBLE);
-        String on = Settings.Secure.getString(getContentResolver(), Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
-        boolean k = on != null && on.contains(getPackageName() + "/");
-        keys.setText(k ? "Готово: кнопки работают." : "Откройте специальные возможности, найдите «NeoRing: две кнопки громкости» и включите. Снимок экрана приложение делает, только когда вы выбираете «Скриншот».\n\n"
-                + "Если Android пишет, что настройка ограничена: откройте сведения о приложении, нажмите ⋮ вверху справа и выберите «Разрешить ограниченные настройки», затем включите снова.");
-        keysBtn.setVisibility(k ? View.GONE : View.VISIBLE);
-        appBtn.setVisibility(k ? View.GONE : View.VISIBLE);
         showLink(null);
     }
     @Override public void onRequestPermissionsResult(int r, String[] p, int[] g) {

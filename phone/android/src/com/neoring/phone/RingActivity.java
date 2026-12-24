@@ -1,7 +1,6 @@
 package com.neoring.phone;
 
 import android.Manifest;
-import android.accessibilityservice.AccessibilityService;
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
@@ -50,11 +49,9 @@ public class RingActivity extends Activity implements RingView.Listener {
                 item(R.drawable.ic_next, "Дальше", "Следующий трек", () -> leave(() -> media(KeyEvent.KEYCODE_MEDIA_NEXT))),
                 item(R.drawable.ic_mouse, "Пульт", "Мышь и джойстик компьютера", () -> leave(() -> open(new Intent(this, RemoteActivity.class)))),
                 item(R.drawable.ic_link, "Связь", "Компьютер и настройки", () -> leave(() -> open(new Intent(this, SetupActivity.class)))),
-                item(R.drawable.ic_shot, "Скриншот", "Снимок сразу в общую память", this::shot),
                 item(R.drawable.ic_memory, "Память", "Общие скриншоты и промты", () -> leave(() -> open(new Intent(this, MemoryActivity.class)))),
                 item(R.drawable.ic_server, "Сервер", "Действия на вашем VDS", () -> leave(() -> open(new Intent(this, ServerActivity.class)))),
-                item(R.drawable.ic_volume, "Громкость", "Показать регулятор", () -> leave(() -> audio.adjustSuggestedStreamVolume(AudioManager.ADJUST_SAME, AudioManager.USE_DEFAULT_STREAM_TYPE, AudioManager.FLAG_SHOW_UI))),
-                item(R.drawable.ic_lock, "Блокировка", "Выключить экран", () -> system(AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN)));
+                item(R.drawable.ic_volume, "Громкость", "Показать регулятор", () -> leave(() -> audio.adjustSuggestedStreamVolume(AudioManager.ADJUST_SAME, AudioManager.USE_DEFAULT_STREAM_TYPE, AudioManager.FLAG_SHOW_UI))));
         setContentView(ring);
         getWindow().setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT);
         ring.post(() -> ring.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS));
@@ -62,7 +59,7 @@ public class RingActivity extends Activity implements RingView.Listener {
     }
     private RingView.Item item(int icon, String name, String hint, Runnable r) { return new RingView.Item(getDrawable(icon).mutate(), name, hint, r); }
 
-    // Повторное нажатие двух кнопок: закончить запись или закрыть кольцо.
+    // Повторное нажатие на плитку или иконку: закончить запись или закрыть кольцо.
     @Override protected void onNewIntent(Intent i) {
         // Система могла восстановить окно ради этого же нажатия: тогда оно не должно его закрыть.
         if (SystemClock.uptimeMillis() - created < 500) return;
@@ -90,15 +87,6 @@ public class RingActivity extends Activity implements RingView.Listener {
     private void media(int key) {
         audio.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, key));
         audio.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, key));
-    }
-    private void system(int action) {
-        if (KeysService.live == null) { say("Нужно разрешение", "Включите NeoRing в разделе «Связь»"); return; }
-        leave(() -> KeysService.later(action));
-    }
-    private void shot() {
-        if (KeysService.live == null || Build.VERSION.SDK_INT < 30) { system(AccessibilityService.GLOBAL_ACTION_TAKE_SCREENSHOT); return; }
-        android.content.Context c = getApplicationContext();
-        leave(() -> KeysService.shoot(b -> Share.image(c, b)));
     }
     private void say(String title, String hint) { ring.title = title; ring.hint = hint; ring.invalidate(); }
 

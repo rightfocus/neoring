@@ -72,6 +72,7 @@ public class MemoryActivity extends Activity {
         prompt.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
         put(box, prompt, dp(10));
         put(box, row(button("Добавить", MG, this::addText), button("Картинка", CY, this::pick), button("Обновить", CY, this::load)), dp(8));
+        put(box, text("Скриншот: снимите экран обычным способом телефона, затем «Поделиться» → NeoRing.", 13, DIM), dp(8));
         status = text("", 13, DIM);
         put(box, status, dp(8));
         ListView list = new ListView(this);
@@ -102,7 +103,7 @@ public class MemoryActivity extends Activity {
             List<Proto.Item> n = l.proto.list(l.pc);
             runOnUiThread(() -> {
                 items.clear(); items.addAll(n); cards.notifyDataSetChanged();
-                status.setText(late != null ? late : n.isEmpty() ? "Здесь пока пусто. Добавьте промт или сделайте скриншот из кольца." : "Всего: " + n.size());
+                status.setText(late != null ? late : n.isEmpty() ? "Здесь пока пусто. Добавьте промт или картинку." : "Всего: " + n.size());
             });
         });
     }

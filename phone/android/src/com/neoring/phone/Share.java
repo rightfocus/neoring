@@ -59,17 +59,6 @@ public class Share extends Activity {
             Outbox.remember(c, j.toByteArray(), ".jpg");
         }
     }
-    static void image(Context c, Bitmap b) {
-        if (b == null) { toast(c, "Эту программу нельзя снимать"); return; }
-        new Thread(() -> {
-            try {
-                ByteArrayOutputStream o = new ByteArrayOutputStream();
-                b.compress(Bitmap.CompressFormat.PNG, 100, o);
-                Outbox.remember(c, o.toByteArray(), ".png");
-                send(c);
-            } catch (IOException e) { toast(c, "Не удалось сохранить снимок"); }
-        }).start();
-    }
     static void text(Context c, String s) {
         try { Outbox.remember(c, s.getBytes(StandardCharsets.UTF_8), ".txt"); send(c); }
         catch (IOException e) { toast(c, "Не удалось сохранить текст"); }
