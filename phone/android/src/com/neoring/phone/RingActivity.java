@@ -55,6 +55,8 @@ public class RingActivity extends Activity implements RingView.Listener {
         setContentView(ring);
         getWindow().setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT);
         ring.post(() -> ring.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS));
+        // Запись начинается сразу, только если нажали микрофон на нашем виджете: снаружи .RingVoice недоступен.
+        if (b == null && getIntent().getComponent() != null && getIntent().getComponent().getClassName().endsWith(".RingVoice")) ring.post(this::record);
         if (Outbox.waiting(this).length > 0) new Thread(() -> Outbox.flush(getApplicationContext())).start();
     }
     private RingView.Item item(int icon, String name, String hint, Runnable r) { return new RingView.Item(getDrawable(icon).mutate(), name, hint, r); }

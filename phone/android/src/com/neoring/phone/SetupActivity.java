@@ -3,6 +3,7 @@ package com.neoring.phone;
 import android.Manifest;
 import android.app.Activity;
 import android.app.StatusBarManager;
+import android.appwidget.AppWidgetManager;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -61,10 +62,10 @@ public class SetupActivity extends Activity {
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(22), dp(20), dp(22), dp(28));
         text("NeoRing", 28, 0xFFFFFFFF, 0).setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        text("Кольцо открывается поверх любой программы: плиткой в шторке или иконкой «NeoRing Кольцо».", 15, SOFT, 6);
+        text("Кольцо открывается поверх любой программы: плиткой в шторке, иконкой «NeoRing Кольцо» или с виджета на домашнем экране.", 15, SOFT, 6);
 
         text("1. Компьютер", 19, CY, 26);
-        text("Запустите на компьютере NeoRingLink и введите код из его окна. Телефон и компьютер должны быть в одной сети Wi-Fi.", 14, SOFT, 4);
+        text("Запустите на компьютере NeoRingLink и введите код из его окна. При первом подключении телефон и компьютер должны быть в одной сети Wi-Fi. Чтобы связь работала и вне дома, включите на компьютере «Подключаться и через интернет» и нажмите здесь «Подключить» ещё раз.", 14, SOFT, 4);
         String c = Outbox.code(this);
         code = field("Код: XXXX-XXXX-XXXX", c.isEmpty() ? "" : c.substring(0, 4) + "-" + c.substring(4, 8) + "-" + c.substring(8), InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         code.setTypeface(Typeface.MONOSPACE);
@@ -80,8 +81,10 @@ public class SetupActivity extends Activity {
         text("• Плитка: опустите шторку двумя пальцами и нажмите «NeoRing». Если плитки нет, " + (Build.VERSION.SDK_INT >= 33 ? "добавьте её кнопкой ниже." : "нажмите карандаш в шторке и перетащите «NeoRing» к остальным.")
                 + " Новая плитка может оказаться на второй странице шторки: пролистните влево. Карандаш позволяет перенести её в начало."
                 + "\n• Иконка «NeoRing Кольцо»: найдите её среди программ и перетащите на домашний экран."
+                + "\n• Виджет: всегда на домашнем экране, микрофон на нём сразу начинает запись."
                 + "\n\nЧтобы закрыть кольцо или закончить запись, нажмите плитку ещё раз.", 14, SOFT, 4);
         if (Build.VERSION.SDK_INT >= 33) button("Добавить плитку в шторку", CY, v -> addTile());
+        button("Добавить виджет на экран", CY, v -> addWidget());
         tile = text("", 14, DIM, 8);
 
         text("Разделы", 19, CY, 26);
@@ -96,6 +99,11 @@ public class SetupActivity extends Activity {
         s.setFitsSystemWindows(true);
         s.addView(box);
         setContentView(s);
+    }
+    private void addWidget() {
+        AppWidgetManager m = getSystemService(AppWidgetManager.class);
+        if (!m.isRequestPinAppWidgetSupported() || !m.requestPinAppWidget(new ComponentName(this, Widget.class), null, null))
+            tile.setText("Удерживайте пустое место на домашнем экране, выберите «Виджеты» и перетащите NeoRing.");
     }
     private void addTile() {
         if (Build.VERSION.SDK_INT < 33) return;
@@ -126,11 +134,12 @@ public class SetupActivity extends Activity {
     private void connect() {
         String c = Proto.cleanCode(code.getText().toString());
         if (c == null) { showLink("Проверьте код: в нём 12 знаков, без букв I и O и без цифр 0 и 1."); return; }
+        if (!c.equals(Outbox.code(this))) Outbox.prefs(this).edit().remove("wan").apply(); // другой компьютер
         Outbox.prefs(this).edit().putString("code", c).putString("address", address.getText().toString().trim()).remove("last").apply();
         showLink("Ищу компьютер…");
         new Thread(() -> {
             String error = Outbox.flush(getApplicationContext());
-            runOnUiThread(() -> showLink(error == null ? "Компьютер подключён." : error + "."));
+            runOnUiThread(() -> showLink(error == null ? Outbox.far ? "Компьютер подключён через интернет." : Outbox.prefs(this).getString("wan", "").isEmpty() ? "Компьютер подключён." : "Компьютер подключён. Вне дома связь пойдёт через интернет." : error + "."));
         }).start();
     }
 }

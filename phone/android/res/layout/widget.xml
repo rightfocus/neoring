@@ -1,0 +1,22 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@android:id/background" android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="horizontal" android:gravity="center" android:padding="4dp" android:background="@drawable/widget_bg">
+    <LinearLayout android:id="@+id/voice" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:orientation="vertical" android:gravity="center" android:background="?android:attr/selectableItemBackgroundBorderless" android:contentDescription="NeoRing: Голос">
+        <ImageView android:layout_width="40dp" android:layout_height="40dp" android:padding="6.5dp" android:scaleType="fitCenter" android:src="@drawable/ic_mic" android:tint="#FFFFFF" android:importantForAccessibility="no" android:background="@drawable/widget_mic"/>
+        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Голос" android:textSize="11sp" android:textColor="#D8F6FF" android:maxLines="1" android:importantForAccessibility="no"/>
+    </LinearLayout>
+    <LinearLayout android:id="@+id/ring" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:orientation="vertical" android:gravity="center" android:background="?android:attr/selectableItemBackgroundBorderless" android:contentDescription="NeoRing: Кольцо">
+        <ImageView android:layout_width="40dp" android:layout_height="40dp" android:padding="6.5dp" android:scaleType="fitCenter" android:src="@drawable/ic_tile" android:tint="#22E6FF" android:importantForAccessibility="no"/>
+        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Кольцо" android:textSize="11sp" android:textColor="#D8F6FF" android:maxLines="1" android:importantForAccessibility="no"/>
+    </LinearLayout>
+    <LinearLayout android:id="@+id/memory" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:orientation="vertical" android:gravity="center" android:background="?android:attr/selectableItemBackgroundBorderless" android:contentDescription="NeoRing: Память">
+        <ImageView android:layout_width="40dp" android:layout_height="40dp" android:padding="6.5dp" android:scaleType="fitCenter" android:src="@drawable/ic_memory" android:tint="#22E6FF" android:importantForAccessibility="no"/>
+        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Память" android:textSize="11sp" android:textColor="#D8F6FF" android:maxLines="1" android:importantForAccessibility="no"/>
+    </LinearLayout>
+    <LinearLayout android:id="@+id/server" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:orientation="vertical" android:gravity="center" android:background="?android:attr/selectableItemBackgroundBorderless" android:contentDescription="NeoRing: Сервер">
+        <ImageView android:layout_width="40dp" android:layout_height="40dp" android:padding="6.5dp" android:scaleType="fitCenter" android:src="@drawable/ic_server" android:tint="#22E6FF" android:importantForAccessibility="no"/>
+        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Сервер" android:textSize="11sp" android:textColor="#D8F6FF" android:maxLines="1" android:importantForAccessibility="no"/>
+    </LinearLayout>
+    <LinearLayout android:id="@+id/remote" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:orientation="vertical" android:gravity="center" android:background="?android:attr/selectableItemBackgroundBorderless" android:contentDescription="NeoRing: Пульт">
+        <ImageView android:layout_width="40dp" android:layout_height="40dp" android:padding="6.5dp" android:scaleType="fitCenter" android:src="@drawable/ic_mouse" android:tint="#22E6FF" android:importantForAccessibility="no"/>
+        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Пульт" android:textSize="11sp" android:textColor="#D8F6FF" android:maxLines="1" android:importantForAccessibility="no"/>
+    </LinearLayout>
+</LinearLayout>

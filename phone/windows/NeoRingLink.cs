@@ -27,7 +27,7 @@ using Path = System.Windows.Shapes.Path;
 
 [assembly: AssemblyTitle("NeoRing Link")]
 [assembly: AssemblyProduct("NeoRing Link")]
-[assembly: AssemblyVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.3.0.0")]
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
 
 namespace NeoRingLink
@@ -104,11 +104,11 @@ namespace NeoRingLink
     // Протокол описан в phone/src/com/neoring/phone/Proto.java, обе стороны должны совпадать.
     class Server
     {
-        public const int Port = 47800, MaxBody = 64 * 1024 * 1024;
+        public static int Port = 47800;
+        public const int MaxBody = 64 * 1024 * 1024;
         class Keys { public byte[] Enc, Mac; }
         volatile Keys keys;
-        readonly SemaphoreSlim slots = new SemaphoreSlim(4);
-        TcpListener tcp; UdpClient udp;
+        TcpListener tcp, wan; UdpClient udp;
         public Action<string> Received = delegate { };
         public Action Contact = delegate { };
 
@@ -122,25 +122,29 @@ namespace NeoRingLink
             tcp = new TcpListener(on, Port); tcp.Server.ExclusiveAddressUse = true; tcp.Start();
             udp = new UdpClient(new IPEndPoint(on, Port));
             udp.Client.IOControl(-1744830452, new byte[4], null); // не падать, если телефон уже закрыл порт
-            Run(AcceptLoop); Run(FindLoop);
+            Run(delegate { AcceptLoop(tcp, false, new SemaphoreSlim(4)); }); Run(FindLoop);
+            // Отдельный вход для туннеля: правила строже, и чужие подключения из интернета не занимают места домашней сети.
+            wan = new TcpListener(IPAddress.Loopback, 0); wan.Start();
+            Tunnel.LocalPort = ((IPEndPoint)wan.LocalEndpoint).Port;
+            Run(delegate { AcceptLoop(wan, true, new SemaphoreSlim(6)); });
         }
         static void Run(ThreadStart a) { new Thread(a) { IsBackground = true }.Start(); }
-        // Только домашняя сеть: адреса из интернета не обслуживаем, даже если роутер открыл порт.
+        // Напрямую обслуживаем только домашнюю сеть. Из интернета можно попасть лишь через туннель, если его включили.
         public static bool Local(IPAddress a)
         {
             byte[] b = a.MapToIPv4().GetAddressBytes();
             return b[0] == 10 || b[0] == 127 || b[0] == 192 && b[1] == 168 || b[0] == 172 && b[1] >= 16 && b[1] < 32 || b[0] == 169 && b[1] == 254;
         }
-        void AcceptLoop()
+        void AcceptLoop(TcpListener on, bool far, SemaphoreSlim slots)
         {
             while (true)
             {
                 slots.Wait();
                 TcpClient c;
-                try { c = tcp.AcceptTcpClient(); if (!Local(((IPEndPoint)c.Client.RemoteEndPoint).Address)) { c.Close(); slots.Release(); continue; } } catch (SocketException) { slots.Release(); Thread.Sleep(200); continue; }
+                try { c = on.AcceptTcpClient(); if (!Local(((IPEndPoint)c.Client.RemoteEndPoint).Address)) { c.Close(); slots.Release(); continue; } } catch (SocketException) { slots.Release(); Thread.Sleep(200); continue; }
                 Run(delegate
                 {
-                    try { using (c) Serve(c); }
+                    try { using (c) Serve(c, far); }
                     catch (IOException) { } catch (SocketException) { } catch (ObjectDisposedException) { }
                     catch (Exception ex) { Debug.WriteLine(ex); }
                     finally { slots.Release(); }
@@ -188,46 +192,68 @@ namespace NeoRingLink
         }
         static byte[] Crypt(ICryptoTransform t, byte[] d) { using (t) return t.TransformFinalBlock(d, 0, d.Length); }
 
-        void Serve(TcpClient c)
+        static byte[] Random16() { var b = new byte[16]; using (var g = RandomNumberGenerator.Create()) g.GetBytes(b); return b; }
+        static void Reply(Stream s, Keys k, byte type, byte[] iv, byte[] answer)
         {
-            c.ReceiveTimeout = c.SendTimeout = 15000;
-            Keys k = keys; var s = c.GetStream(); var time = Stopwatch.StartNew();
-            byte[] head = Read(s, 25, time); // NRL1, тип, iv, длина
-            if (Encoding.ASCII.GetString(head, 0, 4) != "NRL1") return;
-            int len = head[21] << 24 | head[22] << 16 | head[23] << 8 | head[24];
-            if (len < 16 || len > MaxBody || len % 16 != 0) return;
-            byte[] body = Read(s, len, time), mac = Read(s, 32, time), iv = head.Skip(5).Take(16).ToArray();
-            if (!Same(mac, Mac(k.Mac, head, body))) { byte[] no = Encoding.ASCII.GetBytes("NRLX"); s.Write(no, 0, 4); return; }
             using (var aes = Aes.Create())
             {
-                aes.Key = k.Enc; aes.IV = iv;
-                byte[] p = Crypt(aes.CreateDecryptor(), body); body = null;
-                byte[] answer = Encoding.ASCII.GetBytes("OK"), nonce = null;
-                Contact();
-                if (head[4] == 3)
+                aes.Key = k.Enc; aes.GenerateIV();
+                byte[] e = Crypt(aes.CreateEncryptor(), answer);
+                byte[] h = Join(new byte[] { (byte)'N', (byte)'R', (byte)'L', (byte)'1', (byte)(type | 0x80) }, aes.IV, new byte[] { (byte)(e.Length >> 24), (byte)(e.Length >> 16), (byte)(e.Length >> 8), (byte)e.Length });
+                byte[] all = Join(h, e, Mac(k.Mac, iv, h, e));
+                s.Write(all, 0, all.Length);
+            }
+        }
+        // Новый телефон сначала просит одноразовое число (тип 8), и подпись запроса включает его: перехваченный запрос нельзя повторить.
+        void Serve(TcpClient c, bool far)
+        {
+            c.ReceiveTimeout = c.SendTimeout = 15000; c.NoDelay = true;
+            Keys k = keys; var s = c.GetStream(); var time = Stopwatch.StartNew(); var once = new byte[0];
+            while (true)
+            {
+                byte[] head = Read(s, 25, time); // NRL1, тип, iv, длина
+                if (Encoding.ASCII.GetString(head, 0, 4) != "NRL1") return;
+                byte type = head[4];
+                int len = head[21] << 24 | head[22] << 16 | head[23] << 8 | head[24];
+                if (len < 16 || len > MaxBody || len % 16 != 0) return;
+                if (once.Length == 0 && (far || type == 8) && (type != 8 || len > 32)) return; // незнакомцу из интернета больших данных не доверяем
+                byte[] body = Read(s, len, time), mac = Read(s, 32, time), iv = head.Skip(5).Take(16).ToArray();
+                if (!Same(mac, Mac(k.Mac, once, head, body))) { byte[] no = Encoding.ASCII.GetBytes("NRLX"); s.Write(no, 0, 4); return; }
+                byte[] p, answer = Encoding.ASCII.GetBytes("OK"), nonce = null;
+                using (var aes = Aes.Create()) { aes.Key = k.Enc; aes.IV = iv; p = Crypt(aes.CreateDecryptor(), body); body = null; }
+                if (type == 8)
                 {
-                    if (Remote.Allowed) { nonce = new byte[16]; using (var g = RandomNumberGenerator.Create()) g.GetBytes(nonce); answer = answer.Concat(nonce).ToArray(); }
+                    if (once.Length > 0) return;
+                    once = Random16();
+                    Reply(s, k, type, iv, Join(answer, once, Encoding.UTF8.GetBytes(Tunnel.Address)));
+                    continue;
+                }
+                Contact();
+                if (type == 3)
+                {
+                    if (Remote.Allowed) { nonce = Random16(); answer = Join(answer, nonce); }
                     else answer = Encoding.UTF8.GetBytes("ERR Управление выключено на компьютере");
                 }
-                if (head[4] == 2 || head[4] == 5)
+                if (type == 2 || type == 5)
                     try
                     {
                         string id = BitConverter.ToString(p, 0, 16).Replace("-", "");
                         int n = p[16] << 8 | p[17];
-                        string file = Store.Save(id, Encoding.UTF8.GetString(p, 18, n), p, 18 + n, head[4] == 5);
-                        if (head[4] == 5) answer = Encoding.ASCII.GetBytes("OKM"); // старая версия программы ответила бы просто OK
+                        string file = Store.Save(id, Encoding.UTF8.GetString(p, 18, n), p, 18 + n, type == 5);
+                        if (type == 5) answer = Encoding.ASCII.GetBytes("OKM"); // старая версия программы ответила бы просто OK
                         if (file != null) Received(file);
                     }
                     catch (Exception ex) { answer = Encoding.UTF8.GetBytes("ERR " + ex.Message); }
-                if (head[4] == 4 || head[4] == 6 || head[4] == 7)
-                    try { answer = Join(answer, head[4] == 7 ? Vds.Phone(p) : head[4] == 4 ? Memory.List() : Memory.Get(p[0] != 0, Encoding.UTF8.GetString(p, 1, p.Length - 1))); }
+                if (type == 4 || type == 6 || type == 7)
+                    try
+                    {
+                        if (type == 7 && once.Length == 0) throw new Exception("обновите NeoRing на телефоне до версии 1.3");
+                        answer = Join(answer, type == 7 ? Vds.Phone(p) : type == 4 ? Memory.List() : Memory.Get(p[0] != 0, Encoding.UTF8.GetString(p, 1, p.Length - 1)));
+                    }
                     catch (Exception ex) { answer = Encoding.UTF8.GetBytes("ERR " + ex.Message); }
-                aes.GenerateIV();
-                byte[] e = Crypt(aes.CreateEncryptor(), answer);
-                byte[] h = Join(new byte[] { (byte)'N', (byte)'R', (byte)'L', (byte)'1', (byte)(head[4] | 0x80) }, aes.IV, new byte[] { (byte)(e.Length >> 24), (byte)(e.Length >> 16), (byte)(e.Length >> 8), (byte)e.Length });
-                byte[] sign = Mac(k.Mac, iv, h, e);
-                s.Write(h, 0, h.Length); s.Write(e, 0, e.Length); s.Write(sign, 0, sign.Length);
+                Reply(s, k, type, iv, answer);
                 if (nonce != null) Remote.Serve(c, new Channel(s, k.Mac, iv, nonce));
+                return;
             }
         }
     }
@@ -284,11 +310,26 @@ namespace NeoRingLink
             p.Children.Add(bar);
             p.Children.Add(Text("Код для телефона", Dim, 13, 18));
             p.Children.Add(new Border { BorderBrush = Mg, BorderThickness = new Thickness(1), Background = Dark, Padding = new Thickness(8, 10, 8, 10), Margin = new Thickness(0, 6, 0, 0), Child = code });
-            p.Children.Add(Text("В приложении NeoRing на телефоне откройте «Связь» и введите этот код. Телефон и компьютер должны быть в одной сети Wi-Fi.", Soft, 14, 12));
+            p.Children.Add(Text("В приложении NeoRing на телефоне откройте «Связь» и введите этот код. При первом подключении телефон и компьютер должны быть в одной сети Wi-Fi.", Soft, 14, 12));
             p.Children.Add(Text("Если телефон не находит компьютер сам, укажите адрес: " + Addresses(), Dim, 13, 10));
             p.Children.Add(Text("Записи сохраняются в: " + Store.Voice, Dim, 13, 6));
             p.Children.Add(Text("Общая память: " + Memory.Dir, Dim, 13, 6));
             p.Children.Add(status); p.Children.Add(buttons); p.Children.Add(auto); p.Children.Add(mouse);
+            var net = new CheckBox { Content = "Подключаться и через интернет, через ваш сервер (VDS)", Foreground = Soft, Margin = new Thickness(0, 10, 0, 0), IsChecked = Tunnel.On };
+            var netState = Text("", Dim, 13, 4); netState.Margin = new Thickness(20, 4, 0, 0);
+            net.Click += delegate
+            {
+                try
+                {
+                    if (net.IsChecked == true && !Vds.Ready) { net.IsChecked = false; Say("Сначала войдите на свой сервер: кнопка «Сервер»."); ShowServer(); return; }
+                    if (net.IsChecked == true && MessageBox.Show(this, "Телефон сможет подключаться к этому компьютеру из любой сети через сервер " + Vds.Host + ".\n\nПока программа запущена, на сервере будет открыт порт " + Tunnel.Port + ". Данные зашифрованы кодом для телефона: любой, кто его узнает, получит доступ к памяти, мыши и действиям на сервере.\n\nВключить?", "Доступ через интернет", MessageBoxButton.YesNo) != MessageBoxResult.Yes) { net.IsChecked = false; return; }
+                    Tunnel.Set(net.IsChecked == true);
+                }
+                catch (Exception ex) { Say(ex.Message); }
+            };
+            Tunnel.Changed = delegate(string t) { Dispatcher.BeginInvoke(new Action(delegate { netState.Text = t; netState.Visibility = t.Length == 0 ? Visibility.Collapsed : Visibility.Visible; })); };
+            netState.Visibility = Visibility.Collapsed;
+            p.Children.Add(net); p.Children.Add(netState);
             var root = new Grid(); root.Children.Add(frame); root.Children.Add(p); Content = root;
             Closing += delegate(object o, System.ComponentModel.CancelEventArgs e) { if (!Quit) { e.Cancel = true; Hide(); } };
         }
@@ -313,6 +354,8 @@ namespace NeoRingLink
             if (Vds.AnswerSsh(args)) return;
             // --test <папка> <код>: только для проверки, слушает лишь этот компьютер и ничего не меняет в настройках.
             bool test = args.Length >= 3 && args[0] == "--test", mine;
+            string testPort = test ? Environment.GetEnvironmentVariable("NEORING_TEST_PORT") : null; // рядом может работать настоящая программа
+            if (testPort != null) Server.Port = int.Parse(testPort);
             if (test) { Store.Home = args[1]; Store.Voice = IOPath.Combine(args[1], "voice"); Memory.Dir = IOPath.Combine(args[1], "memory"); Input.LogFile = IOPath.Combine(args[1], "input.log"); File.WriteAllText(Input.LogFile, "selftest " + Input.SelfTest() + "\r\n"); }
             bool x; string sn = test ? "NeoRingLink.TestServer" : "NeoRingLink.Server";
             using (var serverSignal = new EventWaitHandle(false, EventResetMode.AutoReset, sn, out x))
@@ -331,6 +374,8 @@ namespace NeoRingLink
                 catch (Exception ex) { MessageBox.Show("Не удалось запустить приём записей: " + ex.Message, "NeoRing Link"); return; }
                 var win = new LinkWindow(code, delegate { string c = Store.NewCode(); server.SetCode(c); Remote.Stop(); return c; });
                 win.Say("Жду телефон…");
+                if (test) Tunnel.Test(Environment.GetEnvironmentVariable("NEORING_TEST_WAN"));
+                Tunnel.Start(); app.Exit += delegate { Tunnel.Stop(); };
                 if (test && args.Length == 4)
                 {
                     win.Show();

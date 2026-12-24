@@ -76,7 +76,7 @@ namespace NeoRingLink
         }
         public static void Delete(string id) { lock (gate) { Acts.RemoveAll(x => x.Id == id); SaveActs(); } }
         public static List<Act> All() { lock (gate) return Acts.Select(a => new Act { Id = a.Id, Name = a.Name, Cmd = a.Cmd, Ask = a.Ask }).ToList(); }
-        public static void Forget() { lock (gate) { Host = User = KeyFile = secret = ""; File.Delete(F("server")); } }
+        public static void Forget() { lock (gate) { Host = User = KeyFile = secret = ""; File.Delete(F("server")); } Tunnel.Restart(); }
 
         // ---- ssh ----
         // Программа ssh спрашивает пароль, запуская нас ещё раз с переменной NEORING_ASK. В ней он зашифрован DPAPI.
@@ -93,14 +93,16 @@ namespace NeoRingLink
             else Environment.ExitCode = 1; // на другие вопросы не отвечаем
             return true;
         }
+        static void Secret(ProcessStartInfo si, string pass)
+        {
+            if (pass == null) return;
+            si.EnvironmentVariables["SSH_ASKPASS"] = Store.Exe; si.EnvironmentVariables["SSH_ASKPASS_REQUIRE"] = "force"; si.EnvironmentVariables["DISPLAY"] = "neoring";
+            si.EnvironmentVariables["NEORING_ASK"] = Convert.ToBase64String(ProtectedData.Protect(Encoding.UTF8.GetBytes(pass), null, DataProtectionScope.CurrentUser));
+        }
         static int Exec(string file, string args, string input, string pass, int seconds, out string output)
         {
             var si = new ProcessStartInfo(file, args) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8 };
-            if (pass != null)
-            {
-                si.EnvironmentVariables["SSH_ASKPASS"] = Store.Exe; si.EnvironmentVariables["SSH_ASKPASS_REQUIRE"] = "force"; si.EnvironmentVariables["DISPLAY"] = "neoring";
-                si.EnvironmentVariables["NEORING_ASK"] = Convert.ToBase64String(ProtectedData.Protect(Encoding.UTF8.GetBytes(pass), null, DataProtectionScope.CurrentUser));
-            }
+            Secret(si, pass);
             var sb = new StringBuilder(); object g = new object();
             DataReceivedEventHandler add = delegate(object s, DataReceivedEventArgs e) { if (e.Data != null) lock (g) if (sb.Length < 200000) sb.Append(e.Data).Append('\n'); };
             using (var p = new Process { StartInfo = si })
@@ -115,12 +117,25 @@ namespace NeoRingLink
                 return p.ExitCode;
             }
         }
+        static string Args(string host, int port, string user, string key)
+        {
+            return "-F none -T -p " + port + " -l " + user + " -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=\"\\\"" + F("hosts").Replace('\\', '/') + "\\\"\" -o GlobalKnownHostsFile=none -o UpdateHostKeys=no"
+                + " -o NumberOfPasswordPrompts=1 -o ServerAliveInterval=10 -o ForwardAgent=no"
+                + (key.Length > 0 ? " -o IdentitiesOnly=yes -i \"" + key + "\"" : " -o PubkeyAuthentication=no");
+        }
+        // Долгое соединение для туннеля. null: на сервер не вошли.
+        public static ProcessStartInfo Long(string options, string command)
+        {
+            string h, u, k, s; int port;
+            lock (gate) { h = Host; u = User; k = KeyFile; s = secret; port = Port; }
+            if (h.Length == 0) return null;
+            var si = new ProcessStartInfo(Tool("ssh"), Args(h, port, u, k) + " " + options + " " + h + " \"" + command.Replace("\"", "\\\"") + "\"") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8 };
+            Secret(si, s);
+            return si;
+        }
         static string Ssh(string host, int port, string user, string key, string pass, string script, int seconds, out int code)
         {
-            string a = "-F none -T -p " + port + " -l " + user + " -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=\"\\\"" + F("hosts").Replace('\\', '/') + "\\\"\" -o GlobalKnownHostsFile=none -o UpdateHostKeys=no"
-                + " -o NumberOfPasswordPrompts=1 -o ServerAliveInterval=10 -o ClearAllForwardings=yes -o ForwardAgent=no"
-                + (key.Length > 0 ? " -o IdentitiesOnly=yes -i \"" + key + "\"" : " -o PubkeyAuthentication=no")
-                + " " + host + " sh -s";
+            string a = Args(host, port, user, key) + " -o ClearAllForwardings=yes " + host + " sh -s";
             string o; code = Exec(Tool("ssh"), a, script.Replace("\r", "") + "\n", pass, seconds, out o);
             return o;
         }
@@ -169,8 +184,9 @@ namespace NeoRingLink
                 Host = host; Port = port; User = user; KeyFile = key; secret = pass;
                 Write("server", ProtectedData.Protect(Encoding.UTF8.GetBytes(string.Join("\n", host, port.ToString(), user, key, pass)), null, DataProtectionScope.CurrentUser));
             }
+            Tunnel.Restart();
         }
-        static string Human(string o)
+        public static string Human(string o)
         {
             if (o.Contains("Permission denied")) return "Сервер не принял логин, пароль или ключ.";
             if (o.Contains("Host key verification failed") || o.Contains("HOST IDENTIFICATION")) return "Ключ сервера изменился. Войдите заново в NeoRingLink и сверьте отпечаток.";

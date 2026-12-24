@@ -9,6 +9,7 @@ import java.io.File;
 import java.io.IOException;
 import java.net.Inet4Address;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.InterfaceAddress;
 import java.net.NetworkInterface;
 import java.nio.file.Files;
@@ -43,7 +44,7 @@ final class Outbox {
             String code = code(c);
             if (code.isEmpty()) return "Компьютер ещё не подключён";
             try {
-                InetAddress pc = connect(c, code);
+                InetSocketAddress pc = connect(c, code);
                 if (pc == null) return "Компьютер не найден в сети";
                 for (File f : waiting(c)) {
                     // Имя файла: <id из 32 знаков>_<дата>.m4a, сортировка по времени не важна.
@@ -75,7 +76,7 @@ final class Outbox {
         if (!tmp.renameTo(to)) throw new IOException("Не удалось сохранить на телефоне");
         retryLater(c);
     }
-    static final class Link { Proto proto; InetAddress pc; }
+    static final class Link { Proto proto; InetSocketAddress pc; }
     static Link link(Context c) throws IOException, GeneralSecurityException {
         synchronized (LOCK) {
             String code = code(c);
@@ -96,28 +97,69 @@ final class Outbox {
         synchronized (LOCK) {
             String code = code(c);
             if (code.isEmpty()) throw new IOException("Компьютер ещё не подключён");
-            InetAddress pc = connect(c, code);
+            InetSocketAddress pc = connect(c, code);
             if (pc == null) throw new IOException("Компьютер не найден в сети");
             return proto.control(pc);
         }
     }
 
-    private static InetAddress connect(Context c, String code) throws IOException, GeneralSecurityException {
-        Wifi.use(c);
+    /** Последняя удачная связь шла через интернет. */
+    static volatile boolean far;
+    private static long farUntil, farNet;
+
+    private static InetSocketAddress address(String a) throws IOException {
+        int i = a.lastIndexOf(':');
+        int port = Proto.PORT;
+        if (i > 0 && a.indexOf(':') == i) try { port = Integer.parseInt(a.substring(i + 1)); a = a.substring(0, i); } catch (NumberFormatException e) { throw new IOException("Компьютер: проверьте адрес"); }
+        if (port < 1 || port > 65535) throw new IOException("Компьютер: проверьте адрес");
+        return new InetSocketAddress(InetAddress.getByName(a), port);
+    }
+    private static InetSocketAddress connect(Context c, String code) throws IOException, GeneralSecurityException {
+        long wifi = Wifi.use(c);
         if (!code.equals(protoCode)) { proto = new Proto(code); protoCode = code; }
         SharedPreferences p = prefs(c);
-        Proto.BadCode bad = null;
-        for (String a : new String[]{p.getString("last", ""), p.getString("address", "")}) {
+        String wan = p.getString("wan", "");
+        // Дома связь прямая. Без Wi-Fi, или если в этой же сети недавно помог только интернет, начинаем с него.
+        boolean first = !wan.isEmpty() && (wifi == 0 || wifi == farNet && android.os.SystemClock.elapsedRealtime() < farUntil);
+        Proto.BadCode[] bad = {null};
+        InetSocketAddress r = first ? internet(p, wan, wifi, bad) : null;
+        if (r == null) r = near(p, bad);
+        if (r == null && !first && !wan.isEmpty()) r = internet(p, wan, wifi, bad);
+        if (r == null && bad[0] != null) throw bad[0];
+        if (r != null && proto.wan != null && !proto.wan.equals(wan)) p.edit().putString("wan", proto.wan).apply();
+        return r;
+    }
+    private static InetSocketAddress internet(SharedPreferences p, String wan, long wifi, Proto.BadCode[] bad) throws GeneralSecurityException {
+        try {
+            InetSocketAddress to = address(wan);
+            proto.ping(to);
+            far = true; farNet = wifi; farUntil = android.os.SystemClock.elapsedRealtime() + 300_000;
+            return to;
+        } catch (Proto.BadCode e) { bad[0] = e; } catch (IOException ignored) { }
+        return null;
+    }
+    private static InetSocketAddress near(SharedPreferences p, Proto.BadCode[] bad) throws IOException, GeneralSecurityException {
+        String last = p.getString("last", ""), typed = p.getString("address", "");
+        for (String a : last.equals(typed) ? new String[]{last} : new String[]{last, typed}) {
             if (a.isEmpty()) continue;
-            InetAddress to = InetAddress.getByName(a);
-            try { proto.ping(to); p.edit().putString("last", a).apply(); return to; }
-            catch (Proto.BadCode e) { bad = e; }
+            try {
+                InetSocketAddress to = address(a);
+                proto.ping(to);
+                far = !Proto.local(to.getAddress());
+                p.edit().putString("last", a).apply();
+                return to;
+            }
+            catch (Proto.BadCode e) { bad[0] = e; }
+            catch (Proto.Refused e) { throw e; } // компьютер найден, но версия старая
             catch (IOException ignored) { }
         }
         InetAddress found = proto.find(broadcasts());
-        if (found != null) { proto.ping(found); p.edit().putString("last", found.getHostAddress()).apply(); return found; }
-        if (bad != null) throw bad;
-        return null;
+        if (found == null) return null;
+        InetSocketAddress to = new InetSocketAddress(found, Proto.PORT);
+        proto.ping(to);
+        far = false;
+        p.edit().putString("last", found.getHostAddress()).apply();
+        return to;
     }
     private static List<InetAddress> broadcasts() throws IOException {
         List<InetAddress> l = new ArrayList<>();
@@ -134,7 +176,7 @@ final class Outbox {
     static void retryLater(Context c) {
         if (waiting(c).length == 0) return;
         c.getSystemService(JobScheduler.class).schedule(new JobInfo.Builder(1, new ComponentName(c, SendJob.class))
-                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_UNMETERED).setPersisted(true)
+                .setRequiredNetworkType(prefs(c).getString("wan", "").isEmpty() ? JobInfo.NETWORK_TYPE_UNMETERED : JobInfo.NETWORK_TYPE_ANY).setPersisted(true)
                 .setBackoffCriteria(60_000, JobInfo.BACKOFF_POLICY_LINEAR).build());
     }
 }
