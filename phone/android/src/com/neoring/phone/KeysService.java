@@ -58,6 +58,21 @@ public class KeysService extends AccessibilityService {
         startActivity(new Intent(this, RingActivity.class).putExtra("toggle", true)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION));
     }
+    interface Shot { void done(android.graphics.Bitmap b); }
+    /** Снимок экрана после того, как кольцо исчезло. null: система не разрешила снимок. */
+    static boolean shoot(Shot to) {
+        KeysService s = live;
+        if (s == null || android.os.Build.VERSION.SDK_INT < 30) return false;
+        s.ui.postDelayed(() -> s.takeScreenshot(android.view.Display.DEFAULT_DISPLAY, s.getMainExecutor(), new TakeScreenshotCallback() {
+            @Override public void onSuccess(ScreenshotResult r) {
+                android.graphics.Bitmap b = android.graphics.Bitmap.wrapHardwareBuffer(r.getHardwareBuffer(), r.getColorSpace());
+                to.done(b == null ? null : b.copy(android.graphics.Bitmap.Config.ARGB_8888, false));
+                r.getHardwareBuffer().close();
+            }
+            @Override public void onFailure(int code) { to.done(null); }
+        }), 450);
+        return true;
+    }
     /** Выполняет системное действие, когда кольцо уже исчезло с экрана. */
     static boolean later(int action) {
         KeysService s = live;

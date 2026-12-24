@@ -80,6 +80,8 @@ public class SetupActivity extends Activity {
         text("Проверка", 19, CY, 26);
         button("Показать кольцо", MG, v -> startActivity(new Intent(this, RingActivity.class)));
 
+        button("Открыть общую память", MG, v -> startActivity(new Intent(this, MemoryActivity.class)));
+        button("Открыть сервер", MG, v -> startActivity(new Intent(this, ServerActivity.class)));
         button("Открыть пульт: мышь и джойстик", MG, v -> startActivity(new Intent(this, RemoteActivity.class)));
 
         ScrollView s = new ScrollView(this);
@@ -97,7 +99,7 @@ public class SetupActivity extends Activity {
         micBtn.setVisibility(m ? View.GONE : View.VISIBLE);
         String on = Settings.Secure.getString(getContentResolver(), Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
         boolean k = on != null && on.contains(getPackageName() + "/");
-        keys.setText(k ? "Готово: кнопки работают." : "Откройте специальные возможности, найдите «NeoRing: две кнопки громкости» и включите. Содержимое экрана приложение не читает.\n\n"
+        keys.setText(k ? "Готово: кнопки работают." : "Откройте специальные возможности, найдите «NeoRing: две кнопки громкости» и включите. Снимок экрана приложение делает, только когда вы выбираете «Скриншот».\n\n"
                 + "Если Android пишет, что настройка ограничена: откройте сведения о приложении, нажмите ⋮ вверху справа и выберите «Разрешить ограниченные настройки», затем включите снова.");
         keysBtn.setVisibility(k ? View.GONE : View.VISIBLE);
         appBtn.setVisibility(k ? View.GONE : View.VISIBLE);

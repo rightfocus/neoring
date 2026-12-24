@@ -27,11 +27,18 @@ import javax.crypto.spec.SecretKeySpec;
  * Связь с программой NeoRing Link. Код сопряжения по сети не передаётся: из него обе стороны получают ключи.
  * Запрос:  "NRL1" тип(1) iv(16) длина(4) AES-CBC(данные) HMAC-SHA256(всё предыдущее)
  * Ответ:   то же с типом|0x80, HMAC считается от iv запроса и ответа. "NRLX": код не подошёл.
+ * Память:  4 список; 5 добавить, данные как у записи; 6 получить: уменьшить(1) имя.
  * Запись:  id(16) длина имени(2) имя звук.   Поиск по UDP: "NRLQ" nonce(16) -> "NRLA" HMAC("NRLA" nonce)
  */
 final class Proto {
     static final int PORT = 47800;
-    static final byte PING = 1, UPLOAD = 2, CONTROL = 3;
+    static final byte PING = 1, UPLOAD = 2, CONTROL = 3, LIST = 4, ADD = 5, GET = 6, SERVER = 7;
+    /** Привязывает соединения к Wi-Fi, чтобы данные не ушли в мобильную сеть. */
+    interface Net { void bind(Socket s) throws IOException; void bind(DatagramSocket s) throws IOException; }
+    static volatile Net net;
+    /** Компьютер на связи, но выполнить просьбу не смог. */
+    static final class Refused extends IOException { Refused(String s) { super(s); } }
+    static final class Item { String name, text; int size; long time; boolean image() { return !name.toLowerCase(java.util.Locale.ROOT).endsWith(".txt"); } }
     static final class BadCode extends IOException { BadCode() { super("Код не подошёл"); } }
 
     private final SecretKeySpec enc, mac;
@@ -65,8 +72,40 @@ final class Proto {
         exchange(to, UPLOAD, ByteBuffer.allocate(18 + n.length + audio.length).put(id).putShort((short) n.length).put(n).put(audio).array());
     }
 
-    private void exchange(InetAddress to, byte type, byte[] data) throws IOException, GeneralSecurityException {
-        try (Socket s = new Socket()) { talk(s, to, type, random16(), data); }
+    /** Кладёт картинку или промт в общую память. */
+    void add(InetAddress to, byte[] id, String name, byte[] data) throws IOException, GeneralSecurityException {
+        byte[] n = name.getBytes(StandardCharsets.UTF_8);
+        needNew(exchange(to, ADD, ByteBuffer.allocate(18 + n.length + data.length).put(id).putShort((short) n.length).put(n).put(data).array()));
+    }
+    List<Item> list(InetAddress to) throws IOException, GeneralSecurityException {
+        byte[] a = exchange(to, LIST, new byte[1]);
+        needNew(a);
+        ByteBuffer b = ByteBuffer.wrap(a, 1, a.length - 1);
+        List<Item> l = new java.util.ArrayList<>();
+        try { while (b.hasRemaining()) { Item i = new Item(); i.name = str(b); i.size = b.getInt(); i.time = b.getLong(); i.text = str(b); l.add(i); } }
+        catch (RuntimeException e) { throw new IOException("Компьютер ответил непонятно"); }
+        return l;
+    }
+    byte[] get(InetAddress to, String name, boolean small) throws IOException, GeneralSecurityException {
+        byte[] n = name.getBytes(StandardCharsets.UTF_8);
+        return exchange(to, GET, ByteBuffer.allocate(1 + n.length).put((byte) (small ? 1 : 0)).put(n).array());
+    }
+    /** Действия на сервере. Выполняет их компьютер, пароля у телефона нет. */
+    byte[] server(InetAddress to, int op, boolean flag, String... args) throws IOException, GeneralSecurityException {
+        ByteArrayOutputStream o = new ByteArrayOutputStream();
+        o.write(op);
+        for (String s : args) { byte[] b = s.getBytes(StandardCharsets.UTF_8); if (b.length > 60000) throw new Refused("Компьютер не примет такую длинную команду"); o.write(b.length >> 8); o.write(b.length); o.write(b); }
+        o.write(flag ? 1 : 0);
+        byte[] a = exchange(to, SERVER, o.toByteArray());
+        needNew(a);
+        return Arrays.copyOfRange(a, 1, a.length);
+    }
+    static String str(ByteBuffer b) { byte[] s = new byte[b.getShort() & 0xFFFF]; b.get(s); return new String(s, StandardCharsets.UTF_8); }
+    // Прежняя NeoRingLink отвечает на незнакомый запрос пустым «OK»: нельзя принять это за успех.
+    private static void needNew(byte[] a) throws IOException { if (a.length == 0) throw new Refused("Компьютеру нужна новая версия NeoRingLink"); }
+
+    private byte[] exchange(InetAddress to, byte type, byte[] data) throws IOException, GeneralSecurityException {
+        try (Socket s = new Socket()) { return talk(s, to, type, random16(), data); }
     }
 
     /** Один запрос и ответ. Возвращает то, что компьютер добавил после "OK". */
@@ -75,8 +114,10 @@ final class Proto {
         c.init(Cipher.ENCRYPT_MODE, enc, new IvParameterSpec(iv));
         byte[] body = c.doFinal(data);
         byte[] head = ByteBuffer.allocate(25).put(ascii("NRL1")).put(type).put(iv).putInt(body.length).array();
+        if (!to.isSiteLocalAddress() && !to.isLinkLocalAddress() && !to.isLoopbackAddress()) throw new Refused("Компьютер должен быть в локальной сети");
+        if (net != null) net.bind(s);
         s.connect(new InetSocketAddress(to, PORT), 2500);
-        s.setSoTimeout(20000);
+        s.setSoTimeout(type == SERVER ? 90000 : 20000); // действие на сервере идёт до минуты
         ByteArrayOutputStream out = new ByteArrayOutputStream(head.length + body.length + 32);
         out.write(head); out.write(body); out.write(sign(head, body));
         out.writeTo(s.getOutputStream());
@@ -90,7 +131,7 @@ final class Proto {
         in.readFully(rest);
         byte[] rh = ByteBuffer.allocate(25).put(magic).put(rest).array();
         int len = ByteBuffer.wrap(rh, 21, 4).getInt();
-        if (len < 16 || len > 65536) throw new IOException("Компьютер ответил непонятно");
+        if (len < 16 || len > 64 << 20) throw new IOException("Компьютер ответил непонятно");
         byte[] rb = new byte[len], rm = new byte[32];
         in.readFully(rb);
         in.readFully(rm);
@@ -98,7 +139,7 @@ final class Proto {
         c.init(Cipher.DECRYPT_MODE, enc, new IvParameterSpec(rh, 5, 16));
         byte[] answer = c.doFinal(rb);
         if (answer.length < 2 || answer[0] != 'O' || answer[1] != 'K')
-            throw new IOException("Компьютер отказал: " + new String(answer, StandardCharsets.UTF_8).replaceFirst("^ERR ", ""));
+            throw new Refused("Компьютер отказал: " + new String(answer, StandardCharsets.UTF_8).replaceFirst("^ERR ", ""));
         return Arrays.copyOfRange(answer, 2, answer.length);
     }
 
@@ -157,6 +198,7 @@ final class Proto {
         byte[] nonce = random16(), good = sign(ascii("NRLA"), nonce);
         byte[] q = ByteBuffer.allocate(20).put(ascii("NRLQ")).put(nonce).array();
         try (DatagramSocket s = new DatagramSocket()) {
+            if (net != null) net.bind(s);
             s.setBroadcast(true);
             s.setSoTimeout(600);
             for (int i = 0; i < 3; i++) {

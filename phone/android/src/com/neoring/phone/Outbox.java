@@ -31,7 +31,7 @@ final class Outbox {
     static String code(Context c) { return prefs(c).getString("code", ""); }
     static File dir(Context c) { File d = new File(c.getFilesDir(), "outbox"); d.mkdirs(); return d; }
     static File[] waiting(Context c) {
-        File[] f = dir(c).listFiles((d, n) -> n.endsWith(".m4a"));
+        File[] f = dir(c).listFiles((d, n) -> !n.endsWith(".tmp"));
         if (f == null) return new File[0];
         Arrays.sort(f);
         return f;
@@ -50,7 +50,8 @@ final class Outbox {
                     String n = f.getName();
                     byte[] id = new byte[16];
                     for (int i = 0; i < 16; i++) id[i] = (byte) Integer.parseInt(n.substring(i * 2, i * 2 + 2), 16);
-                    proto.upload(pc, id, n.substring(33), Files.readAllBytes(f.toPath()));
+                    byte[] data = Files.readAllBytes(f.toPath());
+                    if (n.endsWith(".m4a")) proto.upload(pc, id, n.substring(33), data); else proto.add(pc, id, n.substring(33), data);
                     if (!f.delete()) throw new IOException("Не удалось убрать отправленную запись");
                 }
                 return null;
@@ -62,6 +63,32 @@ final class Outbox {
                 return "Ошибка шифрования: " + e.getMessage();
             }
         }
+    }
+
+    /** Кладёт содержимое в очередь для общей памяти. ext: .png, .jpg или .txt */
+    static void remember(Context c, byte[] data, String ext) throws IOException {
+        if (data.length > 60 << 20) throw new IOException("Файл больше 60 МБ");
+        StringBuilder id = new StringBuilder();
+        for (byte b : Proto.random16()) id.append(String.format("%02x", b));
+        File to = new File(dir(c), id + "_" + new java.text.SimpleDateFormat("yyyy-MM-dd HH-mm-ss", java.util.Locale.ROOT).format(new java.util.Date()) + ext), tmp = new File(to.getPath() + ".tmp");
+        Files.write(tmp.toPath(), data);
+        if (!tmp.renameTo(to)) throw new IOException("Не удалось сохранить на телефоне");
+        retryLater(c);
+    }
+    static final class Link { Proto proto; InetAddress pc; }
+    static Link link(Context c) throws IOException, GeneralSecurityException {
+        synchronized (LOCK) {
+            String code = code(c);
+            if (code.isEmpty()) throw new IOException("Компьютер ещё не подключён");
+            Link l = new Link();
+            l.pc = connect(c, code); l.proto = proto;
+            if (l.pc == null) throw new IOException("Компьютер не найден в сети");
+            return l;
+        }
+    }
+    static String why(Exception e) {
+        if (e instanceof Proto.BadCode) return "Код не подошёл, проверьте его в разделе «Связь»";
+        return e.getMessage() != null && e.getMessage().startsWith("Компьютер") ? e.getMessage() : "Нет связи с компьютером";
     }
 
     /** Канал управления компьютером. Бросает IOException с понятным текстом. */
@@ -76,6 +103,7 @@ final class Outbox {
     }
 
     private static InetAddress connect(Context c, String code) throws IOException, GeneralSecurityException {
+        Wifi.use(c);
         if (!code.equals(protoCode)) { proto = new Proto(code); protoCode = code; }
         SharedPreferences p = prefs(c);
         Proto.BadCode bad = null;

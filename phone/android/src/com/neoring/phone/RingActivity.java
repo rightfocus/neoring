@@ -50,7 +50,9 @@ public class RingActivity extends Activity implements RingView.Listener {
                 item(R.drawable.ic_next, "Дальше", "Следующий трек", () -> leave(() -> media(KeyEvent.KEYCODE_MEDIA_NEXT))),
                 item(R.drawable.ic_mouse, "Пульт", "Мышь и джойстик компьютера", () -> leave(() -> open(new Intent(this, RemoteActivity.class)))),
                 item(R.drawable.ic_link, "Связь", "Компьютер и настройки", () -> leave(() -> open(new Intent(this, SetupActivity.class)))),
-                item(R.drawable.ic_shot, "Скриншот", "Снимок экрана", () -> system(AccessibilityService.GLOBAL_ACTION_TAKE_SCREENSHOT)),
+                item(R.drawable.ic_shot, "Скриншот", "Снимок сразу в общую память", this::shot),
+                item(R.drawable.ic_memory, "Память", "Общие скриншоты и промты", () -> leave(() -> open(new Intent(this, MemoryActivity.class)))),
+                item(R.drawable.ic_server, "Сервер", "Действия на вашем VDS", () -> leave(() -> open(new Intent(this, ServerActivity.class)))),
                 item(R.drawable.ic_volume, "Громкость", "Показать регулятор", () -> leave(() -> audio.adjustSuggestedStreamVolume(AudioManager.ADJUST_SAME, AudioManager.USE_DEFAULT_STREAM_TYPE, AudioManager.FLAG_SHOW_UI))),
                 item(R.drawable.ic_lock, "Блокировка", "Выключить экран", () -> system(AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN)));
         setContentView(ring);
@@ -92,6 +94,11 @@ public class RingActivity extends Activity implements RingView.Listener {
     private void system(int action) {
         if (KeysService.live == null) { say("Нужно разрешение", "Включите NeoRing в разделе «Связь»"); return; }
         leave(() -> KeysService.later(action));
+    }
+    private void shot() {
+        if (KeysService.live == null || Build.VERSION.SDK_INT < 30) { system(AccessibilityService.GLOBAL_ACTION_TAKE_SCREENSHOT); return; }
+        android.content.Context c = getApplicationContext();
+        leave(() -> KeysService.shoot(b -> Share.image(c, b)));
     }
     private void say(String title, String hint) { ring.title = title; ring.hint = hint; ring.invalidate(); }
 
