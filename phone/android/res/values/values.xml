@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="keys_about">Нажмите обе кнопки громкости вместе, чтобы открыть кольцо NeoRing. Служба видит только нажатия аппаратных кнопок и по вашей команде делает скриншот или блокирует экран. Содержимое экрана она не читает.</string>
+    <style name="Neo" parent="android:Theme.Material.NoActionBar">
+        <item name="android:colorAccent">#22E6FF</item>
+        <item name="android:windowBackground">#090D18</item>
+        <item name="android:statusBarColor">#090D18</item>
+        <item name="android:navigationBarColor">#090D18</item>
+    </style>
+    <style name="Overlay" parent="Neo">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:backgroundDimEnabled">true</item>
+        <item name="android:backgroundDimAmount">0.6</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowAnimationStyle">@null</item>
+    </style>
+</resources>

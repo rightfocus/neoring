@@ -7,3 +7,12 @@ NeoRing.ini
 Workspaces.txt
 Notes/
 *.tmp
+
+# Телефонная версия: сборка, код сопряжения и список принятых записей
+*.apk
+*.idsig
+*.keystore
+phone/android/build/
+NeoRingLink.key
+NeoRingLink.received
+NeoRingLink.nomouse
