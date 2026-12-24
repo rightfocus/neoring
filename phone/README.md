@@ -2,11 +2,18 @@
 
 Неоновое кольцо на Android, связанное с компьютером по Wi-Fi. Записывает голосовые сообщения прямо на компьютер и превращает телефон или планшет в пульт с мышью и джойстиком.
 
+## ⬇️ Скачать
+
+| Куда | Файл |
+| --- | --- |
+| 📱 **Телефон или планшет** (Android 9 и новее) | **[Скачать NeoRing.apk](https://github.com/rightfocus/neoring/releases/download/phone-v1.0.0/NeoRing.apk)** |
+| 💻 **Компьютер** (Windows 10 или 11, 64-бит) | **[Скачать NeoRingLink.exe](https://github.com/rightfocus/neoring/releases/download/phone-v1.0.0/NeoRingLink.exe)** |
+
+Нужны оба файла: телефон связывается с компьютером через NeoRingLink.
+
 ![Кольцо поверх домашнего экрана и во время записи голоса](docs/ring.png)
 
 ![Пульт на планшете: джойстик, тачпад и быстрые кнопки](docs/remote.png)
-
-**Скачать:** [NeoRing.apk](https://github.com/rightfocus/neoring/releases/download/phone-v1.0.0/NeoRing.apk) для Android 9 и новее и [NeoRingLink.exe](https://github.com/rightfocus/neoring/releases/download/phone-v1.0.0/NeoRingLink.exe) для Windows 10 или 11 (64-бит).
 
 ## Как начать
 
