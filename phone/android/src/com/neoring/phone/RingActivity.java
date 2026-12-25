@@ -37,6 +37,7 @@ public class RingActivity extends Activity implements RingView.Listener {
                 item(R.drawable.ic_music, "Музыка", "Пауза / играть", () -> leave(() -> media(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE))),
                 item(R.drawable.ic_next, "Дальше", "Следующий трек", () -> leave(() -> media(KeyEvent.KEYCODE_MEDIA_NEXT))),
                 item(R.drawable.ic_money, "Деньги", "Записать доход или расход", () -> go(new Intent(this, QuickMoney.class))),
+                item(R.drawable.ic_tuner, "Тюнер", "Настроить гитару", () -> go(new Intent(this, TunerActivity.class))),
                 item(R.drawable.ic_mouse, "Пульт", "Мышь и джойстик компьютера", () -> go(new Intent(this, RemoteActivity.class))),
                 item(R.drawable.ic_link, "Связь", "Компьютер и настройки", () -> go(new Intent(this, SetupActivity.class))),
                 item(R.drawable.ic_spaces, "Области", "Рабочие области компьютера", () -> go(new Intent(this, SpacesActivity.class))),

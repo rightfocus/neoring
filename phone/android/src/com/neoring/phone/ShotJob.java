@@ -29,8 +29,10 @@ public class ShotJob extends JobService {
 
     static String photos() { return Build.VERSION.SDK_INT >= 33 ? Manifest.permission.READ_MEDIA_IMAGES : Manifest.permission.READ_EXTERNAL_STORAGE; }
     static boolean canRead(Context c) { return c.checkSelfPermission(photos()) == PackageManager.PERMISSION_GRANTED; }
+    /** В версии для Google Play этих разрешений нет, и вопроса о скриншоте тоже. */
+    static boolean offered(Context c) { return Privacy.declared(c, photos()); }
     static boolean wanted(Context c) { return Outbox.prefs(c).getBoolean("shots", false); }
-    static boolean ready(Context c) { return wanted(c) && canRead(c) && Settings.canDrawOverlays(c); }
+    static boolean ready(Context c) { return offered(c) && wanted(c) && canRead(c) && Settings.canDrawOverlays(c); }
     static void set(Context c, boolean on) {
         Outbox.prefs(c).edit().putBoolean("shots", on).putLong("shotFrom", System.currentTimeMillis() / 1000).apply();
         watch(c);

@@ -26,7 +26,7 @@ abstract class Screen extends Activity {
             {"Память", R.drawable.ic_memory, MemoryActivity.class, null}, {"Области", R.drawable.ic_spaces, SpacesActivity.class, null},
             {"Пульт", R.drawable.ic_mouse, RemoteActivity.class, null}, {"Камера", R.drawable.ic_camera, CameraActivity.class, null},
             {"Деньги", R.drawable.ic_money, MoneyActivity.class, null}, {"Grok", R.drawable.ic_grok, GrokActivity.class, null},
-            {"Сервер", R.drawable.ic_server, ServerActivity.class, null}, {"Кольцо", R.drawable.ic_mic, RingActivity.class, null}};
+            {"Сервер", R.drawable.ic_server, ServerActivity.class, null}, {"Тюнер", R.drawable.ic_tuner, TunerActivity.class, null}, {"Кольцо", R.drawable.ic_mic, RingActivity.class, null}};
     private Dialog menu;
 
     @Override protected void onCreate(Bundle b) {

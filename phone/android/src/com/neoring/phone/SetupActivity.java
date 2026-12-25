@@ -116,9 +116,10 @@ public class SetupActivity extends Screen {
         back = text("", 14, SOFT, 4);
         backBtn = button("Разрешить работу в фоне", MG, v -> background());
 
-        text("5. Скриншоты", 19, CY, 26);
+        if (ShotJob.offered(this)) text("5. Скриншоты", 19, CY, 26);
         shots = text("", 14, SOFT, 4);
         shotsBtn = button("", MG, v -> shots(!ShotJob.wanted(this)));
+        button("Политика конфиденциальности", 0xFF2B5C74, v -> Privacy.show(this));
 
         ScrollView s = new ScrollView(this);
         s.setFillViewport(true);
@@ -223,6 +224,10 @@ public class SetupActivity extends Screen {
         choose(Pairing.device(p));
     }
     private void background() {
+        if (!Privacy.declared(this, Manifest.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)) {
+            try { startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)); } catch (android.content.ActivityNotFoundException e) { startActivity(appInfo()); }
+            return;
+        }
         try { startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.fromParts("package", getPackageName(), null))); }
         catch (android.content.ActivityNotFoundException e) { startActivity(appInfo()); }
     }
@@ -235,6 +240,7 @@ public class SetupActivity extends Screen {
         else if (!Settings.canDrawOverlays(this)) startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.fromParts("package", getPackageName(), null)));
     }
     private void showShots() {
+        if (!ShotJob.offered(this)) { shots.setVisibility(View.GONE); shotsBtn.setVisibility(View.GONE); return; }
         boolean w = ShotJob.wanted(this), r = ShotJob.canRead(this), o = Settings.canDrawOverlays(this);
         shots.setText(w && r && o ? "Готово: после каждого скриншота NeoRing спросит, сохранить ли его в общую память."
                 : "NeoRing может после каждого скриншота спрашивать, сохранить ли его в общую память. Без вашего «Да» снимок никуда не отправится."
@@ -266,7 +272,7 @@ public class SetupActivity extends Screen {
         mic.setText(m ? "Готово: микрофон разрешён." : "Нужен, чтобы записывать голос. Запись начинаете только вы, и всё это время вверху экрана горит зелёный значок микрофона.");
         micBtn.setVisibility(m ? View.GONE : View.VISIBLE);
         boolean f = getSystemService(android.os.PowerManager.class).isIgnoringBatteryOptimizations(getPackageName());
-        back.setText(f ? "Готово: телефон не усыпляет NeoRing." : "Без этого телефон усыпляет NeoRing, и записи могут долго ждать отправки. Нажмите кнопку и согласитесь.");
+        back.setText(f ? "Готово: телефон не усыпляет NeoRing." : "Без этого телефон усыпляет NeoRing, и записи могут долго ждать отправки. " + (Privacy.declared(this, Manifest.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS) ? "Нажмите кнопку и согласитесь." : "Нажмите кнопку, найдите в списке NeoRing и снимите ограничение."));
         backBtn.setVisibility(f ? View.GONE : View.VISIBLE);
         showShots();
         ShotJob.watch(this);
