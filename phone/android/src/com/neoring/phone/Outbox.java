@@ -127,7 +127,22 @@ final class Outbox {
         if (r == null && !first && !wan.isEmpty()) r = internet(p, wan, wifi, bad);
         if (r == null && bad[0] != null) throw bad[0];
         if (r != null && proto.wan != null && !proto.wan.equals(wan)) p.edit().putString("wan", proto.wan).apply();
+        if (r != null) Devices.met(c, code, proto.name);
         return r;
+    }
+    /** Переключает на другой компьютер. Ждёт конца текущего обмена, поэтому не из главного потока. */
+    static void use(Context c, Devices.Pc d) { synchronized (LOCK) { farUntil = 0; Devices.use(c, d); } }
+    static void forget(Context c, String code) { synchronized (LOCK) { Devices.remove(c, code); } }
+    /** Отвечает ли компьютер, который сейчас не выбран. Ничего не меняет. */
+    static boolean online(Context c, Devices.Pc d) throws GeneralSecurityException {
+        Wifi.use(c);
+        Proto p = new Proto(d.code);
+        for (String a : new String[]{d.last, d.address, d.wan}) {
+            if (a.isEmpty()) continue;
+            try { p.ping(address(a)); return true; } catch (IOException ignored) { }
+        }
+        try { InetAddress f = p.find(broadcasts()); if (f != null) { p.ping(new InetSocketAddress(f, Proto.PORT)); return true; } } catch (IOException ignored) { }
+        return false;
     }
     private static InetSocketAddress internet(SharedPreferences p, String wan, long wifi, Proto.BadCode[] bad) throws GeneralSecurityException {
         try {
@@ -175,7 +190,11 @@ final class Outbox {
     /** Повторять отправку в фоне, пока очередь не опустеет. */
     static void retryLater(Context c) {
         if (waiting(c).length == 0) return;
-        c.getSystemService(JobScheduler.class).schedule(new JobInfo.Builder(1, new ComponentName(c, SendJob.class))
+        JobScheduler jobs = c.getSystemService(JobScheduler.class);
+        // Срочная попытка: наш поток система может заморозить, как только закроется окно.
+        if (android.os.Build.VERSION.SDK_INT >= 31)
+            jobs.schedule(new JobInfo.Builder(2, new ComponentName(c, SendJob.class)).setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setExpedited(true).build());
+        jobs.schedule(new JobInfo.Builder(1, new ComponentName(c, SendJob.class))
                 .setRequiredNetworkType(prefs(c).getString("wan", "").isEmpty() ? JobInfo.NETWORK_TYPE_UNMETERED : JobInfo.NETWORK_TYPE_ANY).setPersisted(true)
                 .setBackoffCriteria(60_000, JobInfo.BACKOFF_POLICY_LINEAR).build());
     }

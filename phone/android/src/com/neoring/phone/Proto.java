@@ -34,10 +34,12 @@ import javax.crypto.spec.SecretKeySpec;
  */
 final class Proto {
     static final int PORT = 47800;
-    static final byte PING = 1, UPLOAD = 2, CONTROL = 3, LIST = 4, ADD = 5, GET = 6, SERVER = 7, HELLO = 8;
+    static final byte PING = 1, UPLOAD = 2, CONTROL = 3, LIST = 4, ADD = 5, GET = 6, SERVER = 7, HELLO = 8, SPACES = 9;
     /** Привязывает соединения к Wi-Fi, чтобы данные не ушли в мобильную сеть. */
     interface Net { void bind(Socket s) throws IOException; void bind(DatagramSocket s) throws IOException; }
     static volatile Net net;
+    /** NeoRingLink старше 1.3: одноразовых чисел не знает, говорим с ней по-прежнему, но только дома. */
+    private static final class OldPc extends IOException { }
     /** Компьютер на связи, но выполнить просьбу не смог. */
     static final class Refused extends IOException { Refused(String s) { super(s); } }
     static final class Item { String name, text; int size; long time; boolean image() { return !name.toLowerCase(java.util.Locale.ROOT).endsWith(".txt"); } }
@@ -45,6 +47,8 @@ final class Proto {
 
     /** Адрес для интернета «узел:порт», который сообщил компьютер. Пусто: доступ через интернет выключен. null: ещё не спрашивали. */
     volatile String wan;
+    /** Имя компьютера. Присылает NeoRingLink 1.6 и новее. */
+    volatile String name;
     private final SecretKeySpec enc, mac;
     private static final SecureRandom RND = new SecureRandom();
 
@@ -69,7 +73,7 @@ final class Proto {
         return m.doFinal();
     }
 
-    void ping(InetSocketAddress to) throws IOException, GeneralSecurityException { exchange(to, PING, new byte[1]); }
+    void ping(InetSocketAddress to) throws IOException, GeneralSecurityException { byte[] a = exchange(to, PING, new byte[1]); if (a.length > 0 && a.length < 200) name = new String(a, StandardCharsets.UTF_8); }
 
     void upload(InetSocketAddress to, byte[] id, String name, byte[] audio) throws IOException, GeneralSecurityException {
         byte[] n = name.getBytes(StandardCharsets.UTF_8);
@@ -104,24 +108,28 @@ final class Proto {
         needNew(a);
         return Arrays.copyOfRange(a, 1, a.length);
     }
+    byte[] spaces(InetSocketAddress to, byte[] q) throws IOException, GeneralSecurityException { byte[] a = exchange(to, SPACES, q); needNew(a); return a; }
     static String str(ByteBuffer b) { byte[] s = new byte[b.getShort() & 0xFFFF]; b.get(s); return new String(s, StandardCharsets.UTF_8); }
     // Прежняя NeoRingLink отвечает на незнакомый запрос пустым «OK»: нельзя принять это за успех.
     private static void needNew(byte[] a) throws IOException { if (a.length == 0) throw new Refused("Компьютеру нужна новая версия NeoRingLink"); }
 
     private byte[] exchange(InetSocketAddress to, byte type, byte[] data) throws IOException, GeneralSecurityException {
-        try (Socket s = new Socket()) { return talk(s, to, type, random16(), data); }
+        try (Socket s = new Socket()) { return talk(s, to, type, random16(), data, false); }
+        catch (OldPc e) { try (Socket s = new Socket()) { return talk(s, to, type, random16(), data, true); } }
     }
     static boolean local(InetAddress a) { return a.isSiteLocalAddress() || a.isLinkLocalAddress() || a.isLoopbackAddress(); }
 
     /** Соединяется, получает одноразовое число и отправляет запрос. Возвращает то, что компьютер добавил после "OK". */
-    private byte[] talk(Socket s, InetSocketAddress to, byte type, byte[] iv, byte[] data) throws IOException, GeneralSecurityException {
+    private byte[] talk(Socket s, InetSocketAddress to, byte type, byte[] iv, byte[] data, boolean old) throws IOException, GeneralSecurityException {
         if (to.getAddress() == null) throw new IOException("Адрес не найден");
         boolean near = local(to.getAddress());
         if (near && net != null) net.bind(s);
         s.connect(to, near ? 2500 : 6000);
         s.setTcpNoDelay(true);
         s.setSoTimeout(near ? 5000 : 12000);
+        if (old) { wan = ""; s.setSoTimeout(type == SERVER ? 90000 : 20000); return send(s, type, iv, data, new byte[0]); }
         byte[] hello = send(s, HELLO, random16(), new byte[1], new byte[0]);
+        if (hello.length == 0 && near) throw new OldPc(); // ответ подписан, подделать его нельзя
         if (hello.length < 16) throw new Refused("Компьютеру нужна новая версия NeoRingLink");
         wan = new String(hello, 16, hello.length - 16, StandardCharsets.UTF_8);
         s.setSoTimeout(type == SERVER ? 90000 : near ? 20000 : 60000); // действие на сервере идёт до минуты
@@ -159,9 +167,12 @@ final class Proto {
 
     /** Открывает канал управления мышью. */
     Channel control(InetSocketAddress to) throws IOException, GeneralSecurityException {
+        try { return control(to, false); } catch (OldPc e) { return control(to, true); }
+    }
+    private Channel control(InetSocketAddress to, boolean old) throws IOException, GeneralSecurityException {
         Socket s = new Socket();
         try {
-            byte[] iv = random16(), nonce = talk(s, to, CONTROL, iv, new byte[1]);
+            byte[] iv = random16(), nonce = talk(s, to, CONTROL, iv, new byte[1], old);
             if (nonce.length != 16) throw new IOException("Компьютеру нужна новая версия NeoRingLink");
             s.setSoTimeout(5000);
             return new Channel(s, sign(ascii("c-enc"), iv, nonce), sign(ascii("c-mac"), iv, nonce), sign(ascii("s-enc"), iv, nonce), sign(ascii("s-mac"), iv, nonce));

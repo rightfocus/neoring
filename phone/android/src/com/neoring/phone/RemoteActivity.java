@@ -23,8 +23,7 @@ public class RemoteActivity extends Activity implements Remote.Listener {
         view = new RemoteView(this);
         view.speed = Outbox.prefs(this).getFloat("speed", 1);
         view.openSetup = () -> startActivity(new Intent(this, SetupActivity.class));
-        // NeoRing на компьютере открывается удержанием колёсика.
-        hold("NeoRing", () -> { remote.button(Remote.MIDDLE, true); Remote r = remote; view.postDelayed(() -> r.button(Remote.MIDDLE, false), 320); });
+        hold("NeoRing", () -> remote.neoRing());
         key("Все окна", 0x5B, 0x09); key("Стол", 0x5B, 0x44);
         key("Копия", 0x11, 0x43); key("Вставить", 0x11, 0x56); key("Отменить", 0x11, 0x5A);
         key("Esc", 0x1B); key("Enter", 0x0D); key("Назад", 0xA6);
@@ -38,7 +37,15 @@ public class RemoteActivity extends Activity implements Remote.Listener {
             s[0].text = speedName();
         }));
         view.keys.add(new RemoteView.Btn("Текст", null, this::keyboard));
-        view.keys.add(new RemoteView.Btn("Голос", null, () -> startActivity(new Intent(this, RingActivity.class))));
+        RemoteView.Btn voice = new RemoteView.Btn("Голос", null, () -> startActivity(new Intent(this, RingActivity.class)));
+        view.keys.add(voice);
+        view.keys.add(new RemoteView.Btn("Геймпад", null, () -> view.mode(true)));
+        view.menu.add(1, view.keys.get(0));
+        view.menu.add(voice);
+        view.menu.add(s[0]); // скорость камеры та же, что у курсора
+        view.game = Outbox.prefs(this).getBoolean("gamepad", false);
+        view.modeChanged = this::mode;
+        mode();
         view.setOnApplyWindowInsetsListener((v, i) -> {
             // Панели скрыты, учитываем только вырез камеры.
             if (Build.VERSION.SDK_INT >= 30) { Insets c = i.getInsets(WindowInsets.Type.displayCutout()); view.insets(c.left, c.top, c.right, c.bottom); }
@@ -47,6 +54,11 @@ public class RemoteActivity extends Activity implements Remote.Listener {
         });
         setContentView(view);
         view.requestFocus();
+    }
+    /** Геймпад держат двумя руками, поэтому экран поворачивается набок. */
+    private void mode() {
+        Outbox.prefs(this).edit().putBoolean("gamepad", view.game).apply();
+        setRequestedOrientation(view.game ? android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE : android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
     }
     private String speedName() { return "Ход ×" + (view.speed == Math.round(view.speed) ? String.valueOf(Math.round(view.speed)) : String.valueOf(view.speed)); }
     private void hold(String name, Runnable r) { view.keys.add(new RemoteView.Btn(name, null, r)); }
@@ -69,6 +81,6 @@ public class RemoteActivity extends Activity implements Remote.Listener {
     }
     @Override protected void onStart() { super.onStart(); remote = new Remote(this, this); view.remote = remote; }
     @Override protected void onStop() { super.onStop(); view.release(); remote.close(); view.on = false; }
-    @Override public void state(boolean on, String text) { view.on = on; view.status = text; if (!on) view.window = ""; view.invalidate(); }
+    @Override public void state(boolean on, String text) { view.on = on; view.status = text; if (!on) { view.window = ""; view.release(); } view.invalidate(); }
     @Override public void stats(int cpu, int ram, String window) { view.cpu = cpu; view.ram = ram; view.window = window; view.invalidate(); }
 }

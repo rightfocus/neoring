@@ -27,7 +27,7 @@ using Path = System.Windows.Shapes.Path;
 
 [assembly: AssemblyTitle("NeoRing Link")]
 [assembly: AssemblyProduct("NeoRing Link")]
-[assembly: AssemblyVersion("1.3.0.0")]
+[assembly: AssemblyVersion("1.6.0.0")]
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
 
 namespace NeoRingLink
@@ -46,12 +46,13 @@ namespace NeoRingLink
         static string SeenFile { get { return IOPath.Combine(Home, "NeoRingLink.received"); } }
 
         // Код хранится зашифрованным под учётной записью Windows.
-        public static string LoadCode()
+        public static string LoadCode() { return SavedCode() ?? NewCode(); }
+        public static string SavedCode()
         {
             if (File.Exists(CodeFile))
                 try { return Encoding.ASCII.GetString(ProtectedData.Unprotect(File.ReadAllBytes(CodeFile), null, DataProtectionScope.CurrentUser)); }
                 catch (CryptographicException) { }
-            return NewCode();
+            return null;
         }
         public static string NewCode()
         {
@@ -229,6 +230,7 @@ namespace NeoRingLink
                     continue;
                 }
                 Contact();
+                if (type == 1) answer = Join(answer, Encoding.UTF8.GetBytes(Desk.Folder == null ? Environment.MachineName : IOPath.GetFileName(Desk.Folder))); // имя для списка «Девайсы»
                 if (type == 3)
                 {
                     if (Remote.Allowed) { nonce = Random16(); answer = Join(answer, nonce); }
@@ -244,11 +246,11 @@ namespace NeoRingLink
                         if (file != null) Received(file);
                     }
                     catch (Exception ex) { answer = Encoding.UTF8.GetBytes("ERR " + ex.Message); }
-                if (type == 4 || type == 6 || type == 7)
+                if (type == 4 || type == 6 || type == 7 || type == 9)
                     try
                     {
-                        if (type == 7 && once.Length == 0) throw new Exception("обновите NeoRing на телефоне до версии 1.3");
-                        answer = Join(answer, type == 7 ? Vds.Phone(p) : type == 4 ? Memory.List() : Memory.Get(p[0] != 0, Encoding.UTF8.GetString(p, 1, p.Length - 1)));
+                        if ((type == 7 || type == 9) && once.Length == 0) throw new Exception("обновите NeoRing на телефоне до версии 1.3");
+                        answer = type == 9 ? Join(answer, Spaces.Phone(p)) : Join(answer, type == 7 ? Vds.Phone(p) : type == 4 ? Memory.List() : Memory.Get(p[0] != 0, Encoding.UTF8.GetString(p, 1, p.Length - 1)));
                     }
                     catch (Exception ex) { answer = Encoding.UTF8.GetBytes("ERR " + ex.Message); }
                 Reply(s, k, type, iv, answer);
@@ -264,6 +266,19 @@ namespace NeoRingLink
         readonly TextBlock code = new TextBlock { FontSize = 34, Foreground = Brushes.White, FontFamily = new FontFamily("Consolas"), HorizontalAlignment = HorizontalAlignment.Center };
         readonly TextBlock status = new TextBlock { TextWrapping = TextWrapping.Wrap, Foreground = Cy, Margin = new Thickness(0, 14, 0, 0) };
         public bool Quit;
+        readonly Image qr = new Image { Width = 200, Height = 200, SnapsToDevicePixels = true, HorizontalAlignment = HorizontalAlignment.Left };
+        string plain;
+        // NR1/код/адрес дома/адрес для интернета. Телефон получает всё сразу, вводить ничего не нужно.
+        public static string Pairing(string code)
+        {
+            string home = Address().FirstOrDefault() ?? "";
+            return "NR1/" + code + "/" + (home.Length > 0 && Server.Port != 47800 ? home + ":" + Server.Port : home) + "/";
+        }
+        void DrawQr()
+        {
+            string s = Pairing(plain);
+            qr.Source = Qr.Picture(s + Tunnel.Address) ?? Qr.Picture(s);
+        }
 
         static Brush Br(byte r, byte g, byte b) { var x = new SolidColorBrush(Color.FromRgb(r, g, b)); x.Freeze(); return x; }
         static TextBlock Text(string s, Brush b, double size, double top) { return new TextBlock { Text = s, Foreground = b, FontSize = size, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, top, 0, 0) }; }
@@ -309,8 +324,18 @@ namespace NeoRingLink
             var p = new StackPanel { Margin = new Thickness(42, 32, 42, 40) };
             p.Children.Add(bar);
             p.Children.Add(Text("Код для телефона", Dim, 13, 18));
-            p.Children.Add(new Border { BorderBrush = Mg, BorderThickness = new Thickness(1), Background = Dark, Padding = new Thickness(8, 10, 8, 10), Margin = new Thickness(0, 6, 0, 0), Child = code });
-            p.Children.Add(Text("В приложении NeoRing на телефоне откройте «Связь» и введите этот код. При первом подключении телефон и компьютер должны быть в одной сети Wi-Fi.", Soft, 14, 12));
+            var row = new DockPanel { Margin = new Thickness(0, 6, 0, 0) };
+            var copy = Btn("Скопировать", delegate { try { Clipboard.SetDataObject(code.Text, true); Say("Код скопирован. Вставьте его в приложении на телефоне. Другим его не пересылайте."); } catch (Exception) { Say("Не удалось скопировать: буфер обмена занят. Попробуйте ещё раз."); } });
+            copy.Margin = new Thickness(10, 0, 0, 0); copy.ToolTip = "Скопировать код для телефона";
+            DockPanel.SetDock(copy, Dock.Right); row.Children.Add(copy); code.FontSize = 30;
+            row.Children.Add(new Border { BorderBrush = Mg, BorderThickness = new Thickness(1), Background = Dark, Padding = new Thickness(8, 10, 8, 10), Child = code });
+            p.Children.Add(row);
+            var scan = new DockPanel { Margin = new Thickness(0, 14, 0, 0) };
+            System.Windows.Automation.AutomationProperties.SetName(qr, "QR-код для подключения телефона");
+            DockPanel.SetDock(qr, Dock.Left); scan.Children.Add(qr);
+            var how = Text("Откройте NeoRing на телефоне, нажмите «Сканировать QR-код» и наведите камеру сюда.\n\nНикому не показывайте этот код: он даёт доступ к компьютеру.", Soft, 14, 0); how.Margin = new Thickness(16, 0, 0, 0); how.VerticalAlignment = VerticalAlignment.Center;
+            scan.Children.Add(how); p.Children.Add(scan); Activated += delegate { DrawQr(); };
+            p.Children.Add(Text("Или введите код вручную на экране «Связь». При первом подключении телефон и компьютер должны быть в одной сети Wi-Fi.", Soft, 14, 12));
             p.Children.Add(Text("Если телефон не находит компьютер сам, укажите адрес: " + Addresses(), Dim, 13, 10));
             p.Children.Add(Text("Записи сохраняются в: " + Store.Voice, Dim, 13, 6));
             p.Children.Add(Text("Общая память: " + Memory.Dir, Dim, 13, 6));
@@ -323,7 +348,7 @@ namespace NeoRingLink
                 {
                     if (net.IsChecked == true && !Vds.Ready) { net.IsChecked = false; Say("Сначала войдите на свой сервер: кнопка «Сервер»."); ShowServer(); return; }
                     if (net.IsChecked == true && MessageBox.Show(this, "Телефон сможет подключаться к этому компьютеру из любой сети через сервер " + Vds.Host + ".\n\nПока программа запущена, на сервере будет открыт порт " + Tunnel.Port + ". Данные зашифрованы кодом для телефона: любой, кто его узнает, получит доступ к памяти, мыши и действиям на сервере.\n\nВключить?", "Доступ через интернет", MessageBoxButton.YesNo) != MessageBoxResult.Yes) { net.IsChecked = false; return; }
-                    Tunnel.Set(net.IsChecked == true);
+                    Tunnel.Set(net.IsChecked == true); DrawQr();
                 }
                 catch (Exception ex) { Say(ex.Message); }
             };
@@ -335,28 +360,47 @@ namespace NeoRingLink
         }
         ServerWindow server;
         public void ShowServer() { if (server == null) { server = new ServerWindow(); server.Closed += delegate { server = null; }; server.Show(); } if (server.WindowState == WindowState.Minimized) server.WindowState = WindowState.Normal; server.Activate(); }
-        void ShowCode(string c) { code.Text = c.Substring(0, 4) + "-" + c.Substring(4, 4) + "-" + c.Substring(8, 4); }
+        void ShowCode(string c) { plain = c; DrawQr(); code.Text = c.Substring(0, 4) + "-" + c.Substring(4, 4) + "-" + c.Substring(8, 4); }
         public void Say(string s) { status.Text = s; }
-        static string Addresses()
+        static string Addresses() { string[] l = Address(); return l.Length == 0 ? "сеть не найдена" : string.Join(" или ", l); }
+        static string[] Address()
         {
             // Адаптеры со шлюзом: без виртуальных сетей.
-            var l = NetworkInterface.GetAllNetworkInterfaces().Where(n => n.OperationalStatus == OperationalStatus.Up && n.GetIPProperties().GatewayAddresses.Any(g => g.Address.AddressFamily == AddressFamily.InterNetwork && !g.Address.Equals(IPAddress.Any)))
+            return NetworkInterface.GetAllNetworkInterfaces().Where(n => n.OperationalStatus == OperationalStatus.Up && n.GetIPProperties().GatewayAddresses.Any(g => g.Address.AddressFamily == AddressFamily.InterNetwork && !g.Address.Equals(IPAddress.Any)))
                 .SelectMany(n => n.GetIPProperties().UnicastAddresses).Where(a => a.Address.AddressFamily == AddressFamily.InterNetwork).Select(a => a.Address.ToString()).ToArray();
-            return l.Length == 0 ? "сеть не найдена" : string.Join(" или ", l);
         }
     }
 
     static class App
     {
+        // --pair <adb.exe> <телефон>: передаёт код телефону, подключённому по отладке. Код идёт через ввод, а не в командной строке: она попадает в журналы.
+        static int Pair(string adb, string serial)
+        {
+            if (serial.Contains("\"")) return 2;
+            // Код лежит рядом с той программой, которая сейчас работает. Если не работает ни одна, запускаем эту.
+            int me = Process.GetCurrentProcess().Id;
+            var run = Process.GetProcessesByName("NeoRingLink").FirstOrDefault(x => x.Id != me);
+            if (run != null) Store.Home = IOPath.GetDirectoryName(run.MainModule.FileName);
+            string code = run != null ? Store.SavedCode() : Store.LoadCode(); if (code == null) return 3;
+            if (run == null) Process.Start(System.Reflection.Assembly.GetExecutingAssembly().Location, "--tray");
+            using (var a = Process.Start(new ProcessStartInfo(adb, "-s \"" + serial + "\" shell") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true }))
+            {
+                byte[] b = Encoding.ASCII.GetBytes("am start -n com.neoring.phone/.Pair --es pair '" + LinkWindow.Pairing(code) + "' >/dev/null 2>&1; exit $?\n");
+                a.StandardInput.BaseStream.Write(b, 0, b.Length); a.StandardInput.BaseStream.Flush(); a.StandardInput.Close();
+                if (!a.WaitForExit(30000)) { a.Kill(); return 4; }
+                return a.ExitCode == 0 ? 0 : 5;
+            }
+        }
         [STAThread]
         static void Main(string[] args)
         {
             if (Vds.AnswerSsh(args)) return;
+            if (args.Length == 3 && args[0] == "--pair") { Environment.ExitCode = Pair(args[1], args[2]); return; }
             // --test <папка> <код>: только для проверки, слушает лишь этот компьютер и ничего не меняет в настройках.
             bool test = args.Length >= 3 && args[0] == "--test", mine;
             string testPort = test ? Environment.GetEnvironmentVariable("NEORING_TEST_PORT") : null; // рядом может работать настоящая программа
             if (testPort != null) Server.Port = int.Parse(testPort);
-            if (test) { Store.Home = args[1]; Store.Voice = IOPath.Combine(args[1], "voice"); Memory.Dir = IOPath.Combine(args[1], "memory"); Input.LogFile = IOPath.Combine(args[1], "input.log"); File.WriteAllText(Input.LogFile, "selftest " + Input.SelfTest() + "\r\n"); }
+            if (test) { Store.Home = Desk.Folder = args[1]; Store.Voice = IOPath.Combine(args[1], "voice"); Memory.Dir = IOPath.Combine(args[1], "memory"); Input.LogFile = IOPath.Combine(args[1], "input.log"); File.WriteAllText(Input.LogFile, "selftest " + Input.SelfTest() + "\r\n"); }
             bool x; string sn = test ? "NeoRingLink.TestServer" : "NeoRingLink.Server";
             using (var serverSignal = new EventWaitHandle(false, EventResetMode.AutoReset, sn, out x))
             using (var signal = new EventWaitHandle(false, EventResetMode.AutoReset, test ? "NeoRingLink.Test" : "NeoRingLink.Show", out mine))
