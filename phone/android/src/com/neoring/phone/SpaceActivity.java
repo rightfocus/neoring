@@ -111,6 +111,12 @@ public class SpaceActivity extends Screen {
         clock = text("", 18, 0xFFFFFFFF); voice.addView(clock, new LinearLayout.LayoutParams(0, -2, 1));
         voice.addView(button("Удалить", LINE, () -> stop(false))); voice.addView(button("Готово", MG, () -> stop(true)));
         all.addView(voice);
+        bar = new LinearLayout(this); bar.setPadding(dp(12), dp(6), dp(12), dp(8)); bar.setVisibility(View.GONE);
+        cancel = button("Отмена", LINE, this::undo); ok = button("Сохранить", MG, () -> { Edit x = editing; if (x != null) save(x, () -> { }); });
+        LinearLayout.LayoutParams half = new LinearLayout.LayoutParams(0, -2, 1); half.rightMargin = dp(8);
+        bar.addView(cancel, half); bar.addView(ok, new LinearLayout.LayoutParams(0, -2, 1));
+        all.addView(bar);
+        page.setFocusableInTouchMode(true); page.setDefaultFocusHighlightEnabled(false); // иначе текст сам забрал бы курсор
         setContentView(framed(getIntent().getStringExtra("name"), all));
         if (b != null) { id = b.getString("id", ""); tab = b.getInt("tab"); }
         draw();
@@ -120,7 +126,13 @@ public class SpaceActivity extends Screen {
     private boolean reading() { return pageScroll.getVisibility() == View.VISIBLE; }
     @Override void back() {
         if (!reading()) { super.back(); return; }
-        turn++; page.removeAllViews(); quiet();
+        Edit x = unsaved();
+        if (x != null) { save(x, this::back); return; } // уходя, ничего не теряем
+        leave();
+    }
+    private void leave() {
+        if (editing != null) end(editing);
+        turn++; edits.clear(); page.removeAllViews(); quiet();
         pageScroll.setVisibility(View.GONE); listScroll.setVisibility(View.VISIBLE); top.setVisibility(View.VISIBLE); edit.setVisibility(View.VISIBLE); add.setVisibility(rec == null ? View.VISIBLE : View.GONE);
         load();
     }
@@ -131,7 +143,9 @@ public class SpaceActivity extends Screen {
         if (!reading()) load();
     }
     // Вне экрана Android микрофон не даёт: то, что уже записано, сохраняем.
-    @Override protected void onStop() { super.onStop(); visible = false; ui.removeCallbacks(poll); stop(true); quiet(); }
+    @Override protected void onStop() { super.onStop(); visible = false; ui.removeCallbacks(poll); stop(true); quiet();
+        for (Edit x : new ArrayList<>(edits)) if (x.dirty() && !x.now().isEmpty() && (x.name != null || isFinishing())) save(x, null); // начатый новый текст ждёт возвращения
+    }
     @Override protected void onDestroy() { super.onDestroy(); net.shutdown(); pics.shutdownNow(); }
 
     private int dp(float v) { return Math.round(v * getResources().getDisplayMetrics().density); }
@@ -337,33 +351,74 @@ public class SpaceActivity extends Screen {
         Outbox.area(getApplicationContext(), area(), name, d);
     }
     private static String stamp(String s) { return s + " " + new SimpleDateFormat("yyyy-MM-dd HH-mm-ss", Locale.ROOT).format(new Date()); }
-    private interface Save { void run(String text, Runnable done, Runnable bad); }
-    private void write() { editor("Новый текст", "", (t, done, bad) -> ask(10, false, "", t, false, r -> { id = Proto.str(ByteBuffer.wrap(r)); done.run(); toast("Текст добавлен"); load(); }, bad)); }
-    /** Исправляет текст или своё сообщение в чате. Номер сообщения у текста не нужен. */
-    private void fix(boolean chat, String name, int n, String old, java.util.function.Consumer<String> show) {
-        editor(chat ? "Изменить сообщение" : "Изменить текст", old.replace("\r\n", "\n").trim(), (t, done, bad) -> {
-            byte[] a = old.getBytes(StandardCharsets.UTF_8), b = t.getBytes(StandardCharsets.UTF_8);
-            ask(12, chat, name, "", false, ByteBuffer.allocate(8 + a.length + b.length).putInt(n).putInt(a.length).put(a).put(b).array(), r -> { done.run(); show.accept(t); toast("Исправлено и на компьютере"); }, bad);
-        });
+
+    // ---- Правка на месте ----
+    /** Текст или своё сообщение, которое можно править прямо на странице. У нового текста имени ещё нет. */
+    private final class Edit {
+        EditText e; boolean chat, busy; String name, old, shown = ""; int n; Runnable then;
+        String now() { return e.getText().toString().trim(); }
+        boolean dirty() { return !now().equals(shown); }
     }
-    private void editor(String title, String before, Save save) {
-        LinearLayout f = column(); f.setPadding(dp(20), dp(6), dp(20), 0);
-        EditText e = new EditText(this);
-        e.setText(before); e.setSelection(before.length()); if (!title.contains("сообщение")) e.setHint("Первая строка станет названием"); e.setHintTextColor(DIM); e.setTextColor(0xFFFFFFFF); e.setTextSize(16); e.setBackground(box(BOX, LINE)); e.setPadding(dp(16), dp(14), dp(16), dp(14)); e.setMinLines(5); e.setMaxLines(12); e.setGravity(Gravity.TOP);
-        e.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
-        f.addView(e);
-        AlertDialog d = new AlertDialog.Builder(this).setTitle(title).setView(f).setPositiveButton("Сохранить", null).setNegativeButton("Отмена", null).create();
-        d.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE | WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
-        d.setCanceledOnTouchOutside(false); // случайное касание мимо не должно стереть написанное
-        d.show();
-        Button ok = d.getButton(AlertDialog.BUTTON_POSITIVE);
-        ok.setOnClickListener(x -> {
-            String t = e.getText().toString().trim();
-            if (t.isEmpty()) return;
-            if (t.getBytes(StandardCharsets.UTF_8).length > 60000) { e.setError("Слишком длинный текст"); return; }
-            ok.setEnabled(false);
-            save.run(t, d::dismiss, () -> { ok.setEnabled(true); e.setError(status.getText()); });
-        });
+    private final List<Edit> edits = new ArrayList<>();
+    private Edit editing;
+    private LinearLayout bar;
+    private Button cancel, ok;
+    /** Выглядит как обычный текст. По нажатию курсор встаёт в это место и открывается клавиатура. */
+    private EditText field(boolean chat, String name, int n, String old, float size) {
+        Edit x = new Edit(); EditText e = x.e = new EditText(this);
+        x.chat = chat; x.name = name; x.n = n; x.old = old; x.shown = old.replace("\r\n", "\n").trim();
+        e.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES); e.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI | android.view.inputmethod.EditorInfo.IME_FLAG_NO_FULLSCREEN);
+        e.setBackground(null); e.setPadding(0, 0, 0, 0); e.setGravity(Gravity.TOP); e.setTextSize(size); e.setTextColor(SOFT); e.setHintTextColor(DIM); e.setLineSpacing(0, 1.12f); e.setText(x.shown);
+        e.setOnFocusChangeListener((v, on) -> { if (on) begin(x); });
+        edits.add(x);
+        return e;
+    }
+    private void begin(Edit x) {
+        Edit last = editing;
+        editing = x; bar.setVisibility(View.VISIBLE); busy();
+        if (last != null && last != x) save(last, null); // перешли к другому сообщению: прежнее сохраняем
+    }
+    private void busy() { boolean on = editing == null || !editing.busy; ok.setEnabled(on); cancel.setEnabled(on); ok.setText(on ? "Сохранить" : "Сохраняю…"); }
+    private void end(Edit x) {
+        if (editing != x) return;
+        editing = null; bar.setVisibility(View.GONE);
+        getSystemService(android.view.inputmethod.InputMethodManager.class).hideSoftInputFromWindow(x.e.getWindowToken(), 0);
+        page.requestFocus();
+    }
+    private void undo() {
+        Edit x = editing;
+        if (x == null) return;
+        x.e.setText(x.shown); end(x);
+        if (x.name == null) leave();
+    }
+    /** Сохраняет на компьютере. Если не вышло, написанное остаётся на экране. then: что сделать после удачи. */
+    private void save(Edit x, Runnable then) {
+        String t = x.now(), bad = null;
+        if (x.busy) { if (then != null) x.then = then; return; }
+        if (!x.dirty()) { if (then != null) { end(x); then.run(); } return; }
+        if (t.isEmpty()) bad = "Пустой текст сохранить нельзя";
+        else if (t.getBytes(StandardCharsets.UTF_8).length > 60000) bad = "Слишком длинный текст";
+        if (bad != null) { toast(bad); keep(x); return; }
+        x.busy = true; x.then = then; busy();
+        Runnable no = () -> { x.busy = false; x.then = null; keep(x); toast("Не сохранено. " + status.getText()); };
+        if (x.name == null) { ask(10, false, "", t, false, r -> { id = Proto.str(ByteBuffer.wrap(r)); x.busy = false; x.shown = t; toast("Текст добавлен"); end(x); leave(); }, no); return; }
+        byte[] a = x.old.getBytes(StandardCharsets.UTF_8), b = t.getBytes(StandardCharsets.UTF_8);
+        ask(12, x.chat, x.name, "", false, ByteBuffer.allocate(8 + a.length + b.length).putInt(x.n).putInt(a.length).put(a).put(b).array(), r -> {
+            x.busy = false; x.old = x.shown = t; busy();
+            if (!x.chat) status.setText(t.split("\n", 2)[0]);
+            Runnable next = x.then; x.then = null;
+            if (next != null) save(x, next); // пока сохраняли, могли дописать
+        }, no);
+    }
+    private void keep(Edit x) { if (!edits.contains(x)) return; editing = x; bar.setVisibility(View.VISIBLE); busy(); }
+    private Edit unsaved() { for (Edit x : edits) if (x.busy || x.dirty()) return x; return null; }
+    private void write() {
+        open();
+        status.setText("Новый текст");
+        EditText e = field(false, null, 0, "", 16); e.setHint("Пишите здесь. Первая строка станет названием"); e.setMinLines(8);
+        put(page, e, dp(10), dp(4), dp(4));
+        e.requestFocus();
+        e.post(() -> getSystemService(android.view.inputmethod.InputMethodManager.class).showSoftInput(e, 0));
     }
 
     // ---- Аудио ----
@@ -428,9 +483,7 @@ public class SpaceActivity extends Screen {
     // ---- Один чат или текст ----
     private void show(Row r) {
         boolean chat = r.kind == 1;
-        turn++; ui.removeCallbacks(poll); quiet();
-        page.removeAllViews();
-        listScroll.setVisibility(View.GONE); top.setVisibility(View.GONE); edit.setVisibility(View.GONE); add.setVisibility(View.GONE); pageScroll.setVisibility(View.VISIBLE); pageScroll.scrollTo(0, 0);
+        open();
         status.setText("Загружаю…");
         ask(5, chat, r.name, "", false, d -> {
             String s = new String(d, StandardCharsets.UTF_8);
@@ -438,11 +491,18 @@ public class SpaceActivity extends Screen {
             if (chat) chat(r.name, r.who, new JSONObject(s)); else page(r, s);
         }, null);
     }
-    private Button pencil(Runnable r) { Button b = button("✎  Изменить", LINE, r); b.setTextSize(13.5f); b.setMinHeight(dp(42)); b.setMinimumHeight(dp(42)); return b; }
+    private void open() {
+        turn++; ui.removeCallbacks(poll); quiet();
+        edits.clear(); page.removeAllViews();
+        listScroll.setVisibility(View.GONE); top.setVisibility(View.GONE); edit.setVisibility(View.GONE); add.setVisibility(View.GONE); pageScroll.setVisibility(View.VISIBLE); pageScroll.scrollTo(0, 0);
+        page.requestFocus();
+    }
+    private void hint(String s) { put(page, text(s, 12.5f, DIM), dp(2), dp(4), dp(4)); }
     private void page(Row r, String s) {
         page.removeAllViews();
-        LinearLayout h = new LinearLayout(this); h.addView(pencil(() -> fix(false, r.name, 0, s, now -> { status.setText(now.split("\n", 2)[0]); page(r, now); }))); put(page, h, dp(4), 0, 0);
-        TextView t = text(s.trim(), 16, SOFT); t.setTextIsSelectable(true); put(page, t, dp(10), dp(4), dp(4));
+        hint("Нажмите на текст, чтобы изменить");
+        EditText e = field(false, r.name, 0, s, 16); e.setMinHeight(dp(240)); // нажать можно и под коротким текстом
+        put(page, e, dp(8), dp(4), dp(4));
     }
     private void chat(String name, String who, JSONObject o) throws JSONException {
         JSONArray all = o.getJSONArray("Messages");
@@ -453,11 +513,8 @@ public class SpaceActivity extends Screen {
             c.setBackground(box(mine ? 0xFF2A1530 : BOX, mine ? MG : LINE)); c.setPadding(dp(16), dp(12), dp(16), dp(12));
             String at = m.isNull("At") ? "" : m.optString("At").replace('T', ' '), body = m.isNull("Text") ? "" : m.optString("Text").trim();
             c.addView(text((mine ? "Вы" : who(who)) + (at.length() >= 16 ? " · " + at.substring(8, 10) + "." + at.substring(5, 7) + " " + at.substring(11, 16) : ""), 12.5f, mine ? SOFT : DIM));
-            if (!body.isEmpty()) { TextView t = text("", 15.5f, SOFT); t.setText(mine ? body : GrokActivity.rich(body)); t.setTextIsSelectable(true); put(c, t, dp(4), 0, 0); }
-            if (mine && !body.isEmpty()) {
-                int n = i; TextView t = (TextView) c.getChildAt(1); String[] old = {body};
-                LinearLayout h = new LinearLayout(this); h.addView(pencil(() -> fix(true, name, n, old[0], now -> { old[0] = now; t.setText(now); }))); put(c, h, dp(8), 0, 0);
-            }
+            if (mine && !body.isEmpty()) { if (edits.isEmpty()) hint("Нажмите на своё сообщение, чтобы изменить"); put(c, field(true, name, i, body, 15.5f), dp(4), 0, 0); }
+            else if (!body.isEmpty()) { TextView t = text("", 15.5f, SOFT); t.setText(GrokActivity.rich(body)); t.setTextIsSelectable(true); put(c, t, dp(4), 0, 0); }
             JSONArray files = m.optJSONArray("Files");
             for (int k = 0; files != null && k < files.length(); k++) file(c, name, files.getString(k));
             put(page, c, dp(10), mine ? dp(36) : 0, mine ? 0 : dp(20));
