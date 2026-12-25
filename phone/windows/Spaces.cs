@@ -64,7 +64,7 @@ namespace NeoRingLink
         static readonly object gate = new object();
         class Space { public string Glyph, Name, Tail = "", Id; public List<string> Links = new List<string>(); } // Tail: место круга и номер области, их ведёт NeoRing
 
-        static string FilePath()
+        public static string FilePath()
         {
             string d = Desk.Folder; if (d == null) { string e = Desk.Exe(); if (e == null) throw new Exception("NeoRing на компьютере не найдена"); d = Path.GetDirectoryName(e); }
             return Path.Combine(d, "Workspaces.txt");
@@ -139,6 +139,7 @@ namespace NeoRingLink
                 byte[] d = File.Exists(file) ? File.ReadAllBytes(file) : new byte[0], known = q.Skip(1).Take(16).ToArray();
                 bool same = Hash(file, d).SequenceEqual(known);
                 if (q[0] == 0) return same ? new byte[] { 2 } : All(file, d);
+                if (q[0] >= 4) return Look(file, d, same, q);
                 if (!Remote.Allowed) throw new Exception("Управление выключено на компьютере");
                 if (!same) throw new Exception("Компьютер уже изменил список. Повторите ещё раз");
                 var l = Parse(d); int i = q[17];
@@ -164,6 +165,35 @@ namespace NeoRingLink
                 if (gone != null && Directory.Exists(Room(file, gone))) { string bin = Room(file, "Удалённые"); Directory.CreateDirectory(bin); Directory.Move(Room(file, gone), Free(bin, gone)); }
                 return All(file, File.ReadAllBytes(file));
             }
+        }
+        // 4 что лежит в области, 5 чат или текст, 6 файл из чата или самой области, 7 положить файл, 8 дать области номер, 9 убрать файл, 10 добавить текст, 11 открыть на компьютере, 12 исправить текст или своё сообщение.
+        // Сначала область узнаётся по месту в списке, дальше по своему номеру.
+        static byte[] Look(string file, byte[] d, bool same, byte[] q)
+        {
+            int at = 18; string id = Str(q, ref at), name = Str(q, ref at), part = Str(q, ref at); bool chat = q[at] != 0, small = q[at + 1] != 0;
+            bool write = q[0] >= 7; if (write && !Remote.Allowed) throw new Exception("Управление выключено на компьютере");
+            if (id.Length == 0 && !same) throw new Exception("Список областей изменился. Вернитесь назад и откройте область ещё раз");
+            var l = Parse(d); Space s = id.Length > 0 ? l.FirstOrDefault(x => x.Id == id) : q[17] < l.Count ? l[q[17]] : null;
+            // Пока файл ждал отправки, область могли удалить. Кладём к её удалённым вещам, чтобы ничего не пропало.
+            if (s == null && q[0] == 7 && Regex.IsMatch(id, "^[0-9a-f]{32}$")) { Rooms.Put(Path.Combine(Room(file, "Удалённые"), id), part, q, at + 2); return new byte[] { 3 }; }
+            if (s == null) throw new Exception("Компьютер не нашёл эту область");
+            if ((q[0] == 7 || q[0] == 8) && s.Id == null) { s.Id = Guid.NewGuid().ToString("N"); s.Tail += "|" + s.Id; Save(file, l); }
+            if (q[0] == 10) { bool had = s.Id != null; if (part.Trim().Length == 0) throw new Exception("Компьютер получил пустой текст"); AddText(file, s, part.Split('\n').Select(x => x.TrimEnd('\r')).ToList()); if (!had) Save(file, l); }
+            if (q[0] == 11) { if (s.Links.Count == 0) Desk.ShowRing(); else Open(s); return new byte[] { 3 }; }
+            string room = s.Id == null ? null : Room(file, s.Id); var m = new MemoryStream(); m.WriteByte(3);
+            if (q[0] == 4) { Put(m, s.Id ?? ""); Put(m, string.Join("\n", s.Links)); Rooms.List(m, room, chat); return m.ToArray(); }
+            if (q[0] == 8 || q[0] == 10) { Put(m, s.Id); return m.ToArray(); }
+            if (q[0] == 7) { Rooms.Put(room, part, q, at + 2); return m.ToArray(); }
+            if (q[0] == 9 && room != null) { Rooms.Drop(room, part); return m.ToArray(); }
+            if (q[0] == 12 && room != null)
+            {
+                int k = at + 2, n = BitConverter.ToInt32(new[] { q[k + 3], q[k + 2], q[k + 1], q[k] }, 0), size = BitConverter.ToInt32(new[] { q[k + 7], q[k + 6], q[k + 5], q[k + 4] }, 0);
+                if (size < 0 || size > q.Length - k - 8) throw new Exception("Компьютер не понял просьбу");
+                Rooms.Edit(room, chat, name, n, Encoding.UTF8.GetString(q, k + 8, size), Encoding.UTF8.GetString(q, k + 8 + size, q.Length - k - 8 - size)); return m.ToArray();
+            }
+            if (room == null || q[0] > 6) throw new Exception("Компьютер не понял просьбу");
+            byte[] r = q[0] == 5 ? Rooms.Read(room, chat, name) : Rooms.FileOf(room, name, part, small);
+            m.Write(r, 0, r.Length); return m.ToArray();
         }
         static byte[] Hash(string file, byte[] d) { return Hash(d.Concat(Encoding.UTF8.GetBytes(string.Concat(Parse(d).SelectMany(s => Pages(file, s)).Select(f => f.FullName + f.Length + "/" + f.LastWriteTimeUtc.Ticks)))).ToArray()); }
         static byte[] Hash(byte[] d) { using (var h = SHA256.Create()) return h.ComputeHash(d).Take(16).ToArray(); }

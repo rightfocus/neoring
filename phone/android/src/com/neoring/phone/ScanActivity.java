@@ -28,7 +28,7 @@ import android.widget.TextView;
 import java.util.Arrays;
 
 /** Наводит камеру на QR-код в окне NeoRingLink. Кадры никуда не сохраняются и не отправляются. */
-public class ScanActivity extends Activity implements SurfaceHolder.Callback {
+public class ScanActivity extends Screen implements SurfaceHolder.Callback {
     private HandlerThread thread;
     private Handler work;
     private CameraDevice camera;
@@ -62,7 +62,7 @@ public class ScanActivity extends Activity implements SurfaceHolder.Callback {
         float d = getResources().getDisplayMetrics().density;
         View frame = new View(this);
         GradientDrawable g = new GradientDrawable();
-        g.setStroke(Math.round(2 * d), 0xFF22E6FF);
+        g.setStroke(Math.round(5 * d), 0x5522E6FF); g.setCornerRadius(28 * d);
         frame.setBackground(g);
         f.addView(frame, new FrameLayout.LayoutParams(Math.round(250 * d), Math.round(250 * d), Gravity.CENTER));
         hint = new TextView(this);
@@ -73,7 +73,7 @@ public class ScanActivity extends Activity implements SurfaceHolder.Callback {
         FrameLayout.LayoutParams l = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
         l.setMargins(p, p, p, p * 4);
         f.addView(hint, l);
-        setContentView(f);
+        setContentView(framed("QR-код", f));
 
         try {
             CameraManager m = getSystemService(CameraManager.class);

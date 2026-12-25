@@ -30,16 +30,17 @@ public class RingActivity extends Activity implements RingView.Listener {
         audio = getSystemService(AudioManager.class);
         ring = new RingView(this);
         ring.listener = this;
-        ring.frame = Outbox.frame(this);
         ring.centerIcon = getDrawable(R.drawable.ic_mic).mutate();
         ring.setItems(
                 item(R.drawable.ic_mic, "Голосовое", "Записать и отправить на компьютер", this::record),
                 item(R.drawable.ic_web, "Браузер", "Открыть браузер", () -> go(Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_BROWSER))),
                 item(R.drawable.ic_music, "Музыка", "Пауза / играть", () -> leave(() -> media(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE))),
                 item(R.drawable.ic_next, "Дальше", "Следующий трек", () -> leave(() -> media(KeyEvent.KEYCODE_MEDIA_NEXT))),
+                item(R.drawable.ic_money, "Деньги", "Записать доход или расход", () -> go(new Intent(this, QuickMoney.class))),
                 item(R.drawable.ic_mouse, "Пульт", "Мышь и джойстик компьютера", () -> go(new Intent(this, RemoteActivity.class))),
                 item(R.drawable.ic_link, "Связь", "Компьютер и настройки", () -> go(new Intent(this, SetupActivity.class))),
                 item(R.drawable.ic_spaces, "Области", "Рабочие области компьютера", () -> go(new Intent(this, SpacesActivity.class))),
+                item(R.drawable.ic_camera, "Камера", "Показать компьютеру", () -> go(new Intent(this, CameraActivity.class))),
                 item(R.drawable.ic_memory, "Память", "Общие скриншоты и промты", () -> go(new Intent(this, MemoryActivity.class))),
                 item(R.drawable.ic_server, "Сервер", "Действия на вашем VDS", () -> go(new Intent(this, ServerActivity.class))),
                 item(R.drawable.ic_volume, "Громкость", "Показать регулятор", () -> leave(() -> audio.adjustSuggestedStreamVolume(AudioManager.ADJUST_SAME, AudioManager.USE_DEFAULT_STREAM_TYPE, AudioManager.FLAG_SHOW_UI))));
@@ -63,7 +64,6 @@ public class RingActivity extends Activity implements RingView.Listener {
     }
     @Override public void onBackPressed() { leave(null); }
     @Override public void center() { if (recording()) { RecordService.finish(); tick(); } else record(); }
-    @Override public void frame() { ring.frame = !ring.frame; Outbox.frame(this, ring.frame); }
     @Override public void outside() { leave(null); }
     @Override public void cancel() {
         RecordService.cancel();

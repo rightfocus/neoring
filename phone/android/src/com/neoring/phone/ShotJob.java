@@ -25,7 +25,7 @@ public class ShotJob extends JobService {
     private static final Uri IMAGES = MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
 
     /** После перезагрузки телефона и обновления программы слежение нужно включить заново. */
-    public static class Boot extends BroadcastReceiver { @Override public void onReceive(Context c, Intent i) { watch(c); } }
+    public static class Boot extends BroadcastReceiver { @Override public void onReceive(Context c, Intent i) { watch(c); LinkService.start(c); } }
 
     static String photos() { return Build.VERSION.SDK_INT >= 33 ? Manifest.permission.READ_MEDIA_IMAGES : Manifest.permission.READ_EXTERNAL_STORAGE; }
     static boolean canRead(Context c) { return c.checkSelfPermission(photos()) == PackageManager.PERMISSION_GRANTED; }

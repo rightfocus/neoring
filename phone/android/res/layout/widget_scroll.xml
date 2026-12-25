@@ -1,0 +1,5 @@
+<!-- Вбок виджеты листать не умеют, поэтому список повёрнут набок, а кнопки в нём повёрнуты обратно. Размеры ставит Widget.
+     Список в несколько раз крупнее и уменьшен масштабом: так он замечает движение пальца раньше домашнего экрана, и страницы не листаются. -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@android:id/background" android:layout_width="match_parent" android:layout_height="match_parent" android:background="@drawable/widget_bg">
+    <ListView android:id="@+id/list" android:layout_width="60dp" android:layout_height="300dp" android:layout_gravity="center" android:rotation="-90" android:scaleX="1.00000" android:scaleY="1.00000" android:divider="@null" android:dividerHeight="0dp" android:scrollbars="vertical" android:fadeScrollbars="false" android:verticalScrollbarPosition="left" android:scrollbarStyle="insideOverlay" android:scrollbarSize="2dp" android:scrollbarThumbVertical="@drawable/widget_thumb" android:listSelector="@android:color/transparent"/>
+</FrameLayout>

@@ -33,8 +33,6 @@ final class Remote {
     void wheel(int d) { if (d != 0) put(two(3, d, 0)); }
     void sideWheel(int d) { if (d != 0) put(two(4, d, 0)); }
     void stick(int vx, int vy) { put(two(7, vx, vy)); }
-    /** Показать кольцо NeoRing. Если она закрыта, компьютер её запустит. */
-    void neoRing() { put((byte) 9); }
     void key(int vk, boolean down) { put((byte) 5, (byte) vk, (byte) (down ? 1 : 0)); }
     void keys(int... vk) { for (int k : vk) key(k, true); for (int i = vk.length - 1; i >= 0; i--) key(vk[i], false); }
     void text(String s) {

@@ -3,7 +3,6 @@ package com.neoring.phone;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.text.InputType;
 import android.view.View;
@@ -20,7 +19,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /** Действия на VDS. Телефон просит компьютер по Wi-Fi, а тот входит на сервер по SSH. */
-public class ServerActivity extends Activity {
+public class ServerActivity extends Screen {
     private static final int CY = 0xFF22E6FF, MG = 0xFFFF3DA8, SOFT = 0xFFD8F6FF, DIM = 0xFF8FB4C8;
     private final ExecutorService net = Executors.newSingleThreadExecutor();
     private LinearLayout acts;
@@ -28,7 +27,7 @@ public class ServerActivity extends Activity {
     private boolean ready;
 
     private int dp(float v) { return Math.round(v * getResources().getDisplayMetrics().density); }
-    private GradientDrawable frame(int color) { GradientDrawable g = new GradientDrawable(); g.setColor(0xFF111A2B); g.setStroke(dp(1), color); return g; }
+    private android.graphics.drawable.Drawable frame(int color) { return Look.soft(this, 0xFF111A2B, color); }
     private TextView text(String s, float size, int color) { TextView t = new TextView(this); t.setText(s); t.setTextSize(size); t.setTextColor(color); return t; }
     private Button button(String s, int color, View.OnClickListener l) {
         Button b = new Button(this);
@@ -41,8 +40,7 @@ public class ServerActivity extends Activity {
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL); box.setPadding(dp(18), dp(16), dp(18), dp(24));
-        put(box, text("Сервер", 24, 0xFFFFFFFF), 0);
+        box.setOrientation(LinearLayout.VERTICAL); box.setPadding(dp(18), 0, dp(18), dp(24));
         put(box, status = text("", 14, DIM), dp(4));
         put(box, output = text("", 12.5f, SOFT), dp(12));
         output.setTypeface(Typeface.MONOSPACE); output.setTextIsSelectable(true); output.setBackground(frame(0xFF2B5C74)); output.setPadding(dp(12), dp(12), dp(12), dp(12)); output.setVisibility(View.GONE);
@@ -51,8 +49,8 @@ public class ServerActivity extends Activity {
         put(box, button("Добавить действие", MG, v -> edit("", "", "", false)), dp(16));
         put(box, button("Обновить", CY, v -> load()), dp(8));
         ScrollView s = new ScrollView(this);
-        s.setFitsSystemWindows(true); s.addView(box);
-        setContentView(s);
+        s.addView(box);
+        setContentView(framed("Сервер", s));
     }
     @Override protected void onStart() { super.onStart(); load(); }
     @Override protected void onDestroy() { super.onDestroy(); net.shutdownNow(); }

@@ -7,7 +7,6 @@ import android.content.ClipboardManager;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
-import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.text.InputType;
@@ -33,7 +32,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /** Общая память: одни и те же скриншоты и промты на всех устройствах. */
-public class MemoryActivity extends Activity {
+public class MemoryActivity extends Screen {
     private static final int CY = 0xFF22E6FF, MG = 0xFFFF3DA8, SOFT = 0xFFD8F6FF, DIM = 0xFF8FB4C8;
     interface Job { void run(Outbox.Link l) throws Exception; }
     private final ExecutorService net = Executors.newFixedThreadPool(2); // компьютер принимает до четырёх связей сразу
@@ -45,7 +44,7 @@ public class MemoryActivity extends Activity {
     private volatile Outbox.Link link;
 
     private int dp(float v) { return Math.round(v * getResources().getDisplayMetrics().density); }
-    private GradientDrawable frame(int color) { GradientDrawable g = new GradientDrawable(); g.setColor(0xFF111A2B); g.setStroke(dp(1), color); return g; }
+    private android.graphics.drawable.Drawable frame(int color) { return Look.soft(this, 0xFF111A2B, color); }
     private TextView text(String s, float size, int color) { TextView t = new TextView(this); t.setText(s); t.setTextSize(size); t.setTextColor(color); return t; }
     private Button button(String s, int color, Runnable r) {
         Button b = new Button(this);
@@ -64,8 +63,7 @@ public class MemoryActivity extends Activity {
         super.onCreate(b);
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(16), dp(14), dp(16), 0);
-        put(box, text("Общая память", 24, 0xFFFFFFFF), 0);
+        box.setPadding(dp(16), 0, dp(16), 0);
         prompt = new EditText(this);
         prompt.setHint("Напишите промт или заметку"); prompt.setHintTextColor(0xFF6F8FA2); prompt.setTextColor(0xFFFFFFFF); prompt.setTextSize(16); prompt.setBackground(frame(0xFF2B5C74));
         prompt.setPadding(dp(12), dp(10), dp(12), dp(10)); prompt.setMaxLines(5);
@@ -78,10 +76,7 @@ public class MemoryActivity extends Activity {
         ListView list = new ListView(this);
         list.setAdapter(cards); list.setDivider(null); list.setDividerHeight(dp(10)); list.setSelector(android.R.color.transparent); list.setClipToPadding(false); list.setPadding(0, dp(6), 0, dp(20));
         box.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
-        LinearLayout root = new LinearLayout(this);
-        root.setFitsSystemWindows(true);
-        root.addView(box, new LinearLayout.LayoutParams(-1, -1));
-        setContentView(root);
+        setContentView(framed("Память", box));
     }
     @Override protected void onStart() { super.onStart(); load(); }
     @Override protected void onDestroy() { super.onDestroy(); net.shutdownNow(); }

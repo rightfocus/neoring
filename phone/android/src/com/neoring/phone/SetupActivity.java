@@ -8,7 +8,6 @@ import android.content.ComponentName;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.Icon;
 import android.net.Uri;
 import android.os.Build;
@@ -23,7 +22,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 
 /** Первый запуск и связь с компьютером. */
-public class SetupActivity extends Activity {
+public class SetupActivity extends Screen {
     private static final int CY = 0xFF22E6FF, MG = 0xFFFF3DA8, SOFT = 0xFFD8F6FF, DIM = 0xFF8FB4C8;
     private LinearLayout box, main, devices, list;
     private Button tabMain, tabDevices;
@@ -46,7 +45,9 @@ public class SetupActivity extends Activity {
         t.setText(s); t.setTextSize(size); t.setTextColor(color); t.setLineSpacing(0, 1.15f);
         return add(t, top);
     }
-    private GradientDrawable frame(int color) { GradientDrawable g = new GradientDrawable(); g.setColor(0xFF111A2B); g.setStroke(dp(1), color); return g; }
+    private android.graphics.drawable.Drawable frame(int color) { return Look.soft(this, 0xFF111A2B, color); }
+    private Button money;
+    private void cash() { try { java.util.List<org.json.JSONObject> l = Money.all(this); money.setText("Сейчас у вас " + Money.say(Money.total(l), Money.sign(l))); } catch (java.io.IOException e) { money.setText("Деньги: " + e.getMessage()); } }
     private Button button(String s, int color, View.OnClickListener l) {
         Button b = new Button(this);
         b.setText(s); b.setAllCaps(false); b.setTextSize(15); b.setTextColor(0xFFFFFFFF); b.setBackground(frame(color)); b.setStateListAnimator(null); b.setMinHeight(dp(48));
@@ -63,10 +64,9 @@ public class SetupActivity extends Activity {
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         LinearLayout page = column();
-        page.setPadding(dp(22), dp(20), dp(22), dp(28));
+        page.setPadding(dp(22), 0, dp(22), dp(28));
         box = page;
-        text("NeoRing", 28, 0xFFFFFFFF, 0).setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        LinearLayout tabs = add(new LinearLayout(this), 14);
+        LinearLayout tabs = add(new LinearLayout(this), 6);
         tabMain = tab(tabs, "Главное", false);
         tabDevices = tab(tabs, "Девайсы", true);
         main = add(column(), 0);
@@ -78,6 +78,10 @@ public class SetupActivity extends Activity {
         link = text("", 14, DIM, 10);
 
         box = main;
+        money = button("", 0xFF2B5C74, v -> startActivity(new Intent(this, MoneyActivity.class)));
+        money.setTextSize(17); money.setMinHeight(dp(64));
+        sections(main, "Главное", null);
+        text("Настройка", 22, 0xFFFFFFFF, 28);
         text("Кольцо открывается поверх любой программы: плиткой в шторке, иконкой «NeoRing Кольцо» или с виджета на домашнем экране.", 15, SOFT, 6);
 
         text("1. Компьютер", 19, CY, 26);
@@ -116,23 +120,18 @@ public class SetupActivity extends Activity {
         shots = text("", 14, SOFT, 4);
         shotsBtn = button("", MG, v -> shots(!ShotJob.wanted(this)));
 
-        text("Разделы", 19, CY, 26);
-        button("Показать кольцо", MG, v -> startActivity(new Intent(this, RingActivity.class)));
-
-        button("Открыть общую память", MG, v -> startActivity(new Intent(this, MemoryActivity.class)));
-        button("Открыть рабочие области", MG, v -> startActivity(new Intent(this, SpacesActivity.class)));
-        button("Открыть сервер", MG, v -> startActivity(new Intent(this, ServerActivity.class)));
-        button("Открыть пульт: мышь и джойстик", MG, v -> startActivity(new Intent(this, RemoteActivity.class)));
-
         ScrollView s = new ScrollView(this);
         s.setFillViewport(true);
-        s.setFitsSystemWindows(true);
         s.addView(page);
-        setContentView(s);
-        show(b != null ? b.getBoolean("devices") : Outbox.code(this).isEmpty());
+        setContentView(framed("NeoRing", s));
+        show(b != null ? b.getBoolean("devices") : getIntent().getBooleanExtra("devices", false) || Outbox.code(this).isEmpty() && !getIntent().getBooleanExtra("main", false));
         if (b == null) paired(getIntent());
     }
     @Override protected void onSaveInstanceState(Bundle b) { super.onSaveInstanceState(b); b.putBoolean("devices", devices.getVisibility() == View.VISIBLE); }
+
+    /** С «Девайсов» на «Главное», а с «Главного» из приложения. */
+    @Override void back() { if (devices.getVisibility() == View.VISIBLE) show(false); else finishAffinity(); }
+    @Override String section() { return devices.getVisibility() == View.VISIBLE ? "Девайсы" : "Главное"; }
 
     // ---- Вкладка «Девайсы» ----
     private LinearLayout column() { LinearLayout l = new LinearLayout(this); l.setOrientation(LinearLayout.VERTICAL); return l; }
@@ -148,6 +147,7 @@ public class SetupActivity extends Activity {
     private void show(boolean dev) {
         main.setVisibility(dev ? View.GONE : View.VISIBLE); devices.setVisibility(dev ? View.VISIBLE : View.GONE);
         tabMain.setBackground(frame(dev ? 0xFF2B5C74 : MG)); tabDevices.setBackground(frame(dev ? MG : 0xFF2B5C74));
+        findViewById(R.id.back).setVisibility(dev ? View.VISIBLE : View.GONE);
         tabMain.setSelected(!dev); tabDevices.setSelected(dev);
         if (dev) check(); else fill();
     }
@@ -210,7 +210,7 @@ public class SetupActivity extends Activity {
         else requestPermissions(new String[]{Manifest.permission.CAMERA}, 2);
     }
     @Override protected void onActivityResult(int r, int result, Intent i) { if (r == 2 && result == RESULT_OK && i != null) pair(i.getStringExtra("pair")); }
-    @Override protected void onNewIntent(Intent i) { super.onNewIntent(i); paired(i); }
+    @Override protected void onNewIntent(Intent i) { super.onNewIntent(i); if (i.getBooleanExtra("devices", false)) show(true); else if (i.getBooleanExtra("main", false)) show(false); paired(i); }
     /** Компьютер прислал код по отладке. Вход .Pair закрыт разрешением DUMP: у обычных программ его нет. */
     private void paired(Intent i) {
         if (i == null || i.getComponent() == null || !i.getComponent().getClassName().endsWith(".Pair") || (i.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return;
@@ -259,6 +259,9 @@ public class SetupActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        cash();
+        // Записи с компьютера подтягиваем тихо: если связи нет, видна сумма с телефона.
+        if (!Outbox.code(this).isEmpty()) new Thread(() -> { try { Outbox.Link k = Outbox.link(this); Money.sync(this, k.proto, k.pc); runOnUiThread(() -> { if (!isDestroyed()) cash(); }); } catch (Exception ignored) { } }).start();
         boolean m = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
         mic.setText(m ? "Готово: микрофон разрешён." : "Нужен, чтобы записывать голос. Запись начинаете только вы, и всё это время вверху экрана горит зелёный значок микрофона.");
         micBtn.setVisibility(m ? View.GONE : View.VISIBLE);

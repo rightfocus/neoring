@@ -24,14 +24,13 @@ class RingView extends View {
         final Drawable icon; final String name, hint; final Runnable run;
         Item(Drawable i, String n, String h, Runnable r) { icon = i; name = n; hint = h; run = r; }
     }
-    interface Listener { void center(); void outside(); void cancel(); void frame(); }
+    interface Listener { void center(); void outside(); void cancel(); }
 
     Item[] items = {};
     Listener listener;
     Drawable centerIcon;
     /** Идёт запись: сектора гаснут, в центре кнопка «стоп». */
     boolean recording;
-    boolean frame = true;   // рамка окошка под кольцом
     String title, hint;     // если заданы, показываются вместо названия сектора
     float level;            // громкость голоса 0..1
     private float shown;
@@ -61,7 +60,7 @@ class RingView extends View {
         float k = k(), x = (e.getX() - getWidth() / 2f) / k, y = (e.getY() - cy()) / k, r = (float) Math.hypot(x, y);
         int hit = -1, n = items.length;
         if (!recording && n > 0 && r > 50 && r < 134) hit = Math.floorMod(Math.round((float) (Math.atan2(y, x) / (Math.PI * 2) + .25) * n), n);
-        boolean low = y > 206 && y < 262 && Math.abs(x) < 80; // кнопка под окошком
+        boolean low = recording && y > 206 && y < 262 && Math.abs(x) < 80; // «Удалить запись» под окошком
         switch (e.getActionMasked()) {
             case MotionEvent.ACTION_DOWN: pressCenter = r <= 50; pressLow = low; select(hit); break;
             case MotionEvent.ACTION_MOVE: select(hit); break;
@@ -70,7 +69,7 @@ class RingView extends View {
                 int s = hit; sel = -1;
                 if (s >= 0) { performClick(); items[s].run.run(); }
                 else if (r <= 50) { if (pressCenter) listener.center(); }
-                else if (low) { if (pressLow) { if (recording) listener.cancel(); else listener.frame(); } }
+                else if (low) { if (pressLow) listener.cancel(); }
                 else listener.outside();
         }
         invalidate();
@@ -123,8 +122,8 @@ class RingView extends View {
                 heat[i] += ((i == sel ? 1 : 0) - heat[i]) * (still ? 1 : .24f);
                 float h = heat[i]; double a = i * step - Math.PI / 2;
                 int rgb = h > .5f ? MG : CY;
-                Path g = sector(55, 110 + h * 9, a - step / 2, a + step / 2, 2.2f);
-                fill(c, g, BG, .86f); fill(c, g, rgb, (.07f + h * .25f) * fade); glow(c, g, rgb, 1.2f + h * .8f, .6f + h, fade);
+                int mix = Look.mix(BG, rgb, .13f + h * .37f);
+                for (int j = 0; j < 5; j++) fill(c, sector(54 + j, 111 + h * 9 - j, a - step / 2, a + step / 2, 1.2f + j), mix, Look.layer(.9f * (.35f + .65f * fade), 5)); // край растворяется, обводки нет
                 float o = 82 + h * 4;
                 icon(c, items[i].icon, (float) Math.cos(a) * o, (float) Math.sin(a) * o, 28 + h * 6, h > .5f ? 0xFFFFFF : CY, fade);
             }
@@ -150,35 +149,28 @@ class RingView extends View {
 
     private void text(Canvas c, String s, float size, int rgb, float x, float y, float max, boolean bold) {
         tp.setTypeface(Typeface.create(bold ? "sans-serif-medium" : "sans-serif", Typeface.NORMAL)); tp.setTextSize(size); tp.setColor(color(rgb, 1));
-        tp.setShadowLayer(frame ? 0 : 4, 0, 0, 0xFF000000); // без рамки текст лежит прямо на чужом экране
         c.drawText(TextUtils.ellipsize(s, tp, max, TextUtils.TruncateAt.END).toString(), x, y, tp);
     }
-    private void cut(float x, float y, float w, float h, float k) {
-        path.reset(); path.moveTo(x + k, y); path.lineTo(x + w, y); path.lineTo(x + w, y + h - k); path.lineTo(x + w - k, y + h); path.lineTo(x, y + h); path.lineTo(x, y + k); path.close();
+    private void soft(Canvas c, float x, float y, float w, float h, float k, int rgb) {
+        p.setStyle(Paint.Style.FILL); p.setColor(color(rgb, Look.layer(.95f, 6)));
+        for (int i = 0; i < 6; i++) c.drawRoundRect(x + i, y + i, x + w - i, y + h - i, k, k, p);
     }
     private void panel(Canvas c, float q) {
         float w = 270 * Math.min(1, q * 1.4f), h = 56, x = -w / 2, y = 142;
         if (w < 50) return;
-        cut(x, y, w, h, 13); fill(c, path, BG, frame ? .94f : .62f);
-        if (frame) glow(c, path, CY, 1.2f, .8f, 1);
+        soft(c, x, y, w, h, 18, Look.mix(BG, CY, .1f));
         if (q < .75f) return;
         String clock = String.format(Locale.ROOT, "%tR", new Date());
         tp.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL)); tp.setTextSize(19);
         float cw = tp.measureText(clock);
         text(c, clock, 19, CY, x + w - 14 - cw, y + 35, 200, true);
-        p.setStyle(Paint.Style.FILL); p.setColor(color(CY, .35f)); c.drawRect(x + w - 25 - cw, y + 12, x + w - 24 - cw, y + h - 12, p);
-        p.setColor(color(MG, 1)); c.drawRect(x + 13, y + 14, x + 16, y + h - 14, p);
+        p.setStyle(Paint.Style.FILL); p.setColor(color(MG, 1)); c.drawRoundRect(x + 13, y + 16, x + 16, y + h - 16, 1.5f, 1.5f, p);
         float room = w - cw - 58;
         text(c, sel >= 0 ? items[sel].name : title != null ? title : "NeoRing", 16, 0xFFFFFF, x + 24, y + 25, room, true);
         text(c, sel >= 0 ? items[sel].hint : hint != null ? hint : "Выберите сектор", 11.5f, 0xA9C4D6, x + 24, y + 42, room, false);
         if (recording) {
-            cut(-70, 212, 140, 42, 10); fill(c, path, BG, .94f); glow(c, path, MG, 1.2f, .6f, 1);
+            soft(c, -70, 212, 140, 42, 18, Look.mix(BG, MG, .35f));
             tp.setTextSize(14); text(c, "Удалить запись", 14, 0xFFFFFF, -tp.measureText("Удалить запись") / 2, 238, 140, true);
-        } else {
-            String s = frame ? "Убрать рамку" : "Вернуть рамку";
-            cut(-62, 214, 124, 34, 9); fill(c, path, BG, frame ? .8f : .62f);
-            if (frame) stroke(c, path, CY, .45f, 1);
-            tp.setTextSize(12.5f); text(c, s, 12.5f, 0xA9C4D6, -tp.measureText(s) / 2, 235.5f, 140, false);
         }
     }
 }

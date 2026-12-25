@@ -4,7 +4,6 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.ImageDecoder;
 import android.graphics.PixelFormat;
-import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
@@ -33,7 +32,7 @@ final class ShotAsk {
         try { open = new ShotAsk(c, shot); } catch (RuntimeException e) { open = null; } // показ поверх окон запретили
     }
     private int dp(float v) { return Math.round(v * c.getResources().getDisplayMetrics().density); }
-    private GradientDrawable frame(int fill, int line) { GradientDrawable g = new GradientDrawable(); g.setColor(fill); g.setStroke(dp(1.5f), line); return g; }
+    private android.graphics.drawable.Drawable frame(int fill, int line) { return Look.soft(c, fill, line); }
     private Button button(LinearLayout row, String s, int line, View.OnClickListener l) {
         Button b = new Button(c);
         b.setText(s); b.setAllCaps(false); b.setTextSize(15); b.setTextColor(0xFFFFFFFF); b.setBackground(frame(0xFF111A2B, line)); b.setStateListAnimator(null); b.setOnClickListener(l);
@@ -46,7 +45,7 @@ final class ShotAsk {
         c = app;
         wm = c.getSystemService(WindowManager.class);
         card = new LinearLayout(c);
-        card.setBackground(frame(0xFA090D18, 0xFF22E6FF));
+        card.setBackground(Look.sheet(c));
         card.setPadding(dp(12), dp(12), dp(12), dp(12));
         card.setGravity(Gravity.CENTER_VERTICAL);
         ImageView pic = new ImageView(c);

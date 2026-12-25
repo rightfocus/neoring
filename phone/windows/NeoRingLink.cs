@@ -27,7 +27,7 @@ using Path = System.Windows.Shapes.Path;
 
 [assembly: AssemblyTitle("NeoRing Link")]
 [assembly: AssemblyProduct("NeoRing Link")]
-[assembly: AssemblyVersion("1.6.0.0")]
+[assembly: AssemblyVersion("1.13.0.0")]
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
 
 namespace NeoRingLink
@@ -120,15 +120,18 @@ namespace NeoRingLink
         }
         public void Start(IPAddress on)
         {
-            tcp = new TcpListener(on, Port); tcp.Server.ExclusiveAddressUse = true; tcp.Start();
+            tcp = new TcpListener(on, Port); tcp.Server.ExclusiveAddressUse = true; Own(tcp.Server); tcp.Start();
             udp = new UdpClient(new IPEndPoint(on, Port));
-            udp.Client.IOControl(-1744830452, new byte[4], null); // не падать, если телефон уже закрыл порт
-            Run(delegate { AcceptLoop(tcp, false, new SemaphoreSlim(4)); }); Run(FindLoop);
+            Own(udp.Client); udp.Client.IOControl(-1744830452, new byte[4], null); // не падать, если телефон уже закрыл порт
+            Run(delegate { AcceptLoop(tcp, false, new SemaphoreSlim(8)); }); Run(FindLoop);
             // Отдельный вход для туннеля: правила строже, и чужие подключения из интернета не занимают места домашней сети.
-            wan = new TcpListener(IPAddress.Loopback, 0); wan.Start();
+            wan = new TcpListener(IPAddress.Loopback, 0); Own(wan.Server); wan.Start();
             Tunnel.LocalPort = ((IPEndPoint)wan.LocalEndpoint).Port;
             Run(delegate { AcceptLoop(wan, true, new SemaphoreSlim(6)); });
         }
+        // Иначе запущенный отсюда Grok держал бы порт ещё несколько секунд после закрытия программы, и новая не смогла бы начать приём.
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")] static extern bool SetHandleInformation(IntPtr h, int mask, int flags);
+        static void Own(Socket s) { SetHandleInformation(s.Handle, 1, 0); }
         static void Run(ThreadStart a) { new Thread(a) { IsBackground = true }.Start(); }
         // Напрямую обслуживаем только домашнюю сеть. Из интернета можно попасть лишь через туннель, если его включили.
         public static bool Local(IPAddress a)
@@ -142,7 +145,7 @@ namespace NeoRingLink
             {
                 slots.Wait();
                 TcpClient c;
-                try { c = on.AcceptTcpClient(); if (!Local(((IPEndPoint)c.Client.RemoteEndPoint).Address)) { c.Close(); slots.Release(); continue; } } catch (SocketException) { slots.Release(); Thread.Sleep(200); continue; }
+                try { c = on.AcceptTcpClient(); Own(c.Client); if (!Local(((IPEndPoint)c.Client.RemoteEndPoint).Address)) { c.Close(); slots.Release(); continue; } } catch (SocketException) { slots.Release(); Thread.Sleep(200); continue; }
                 Run(delegate
                 {
                     try { using (c) Serve(c, far); }
@@ -236,6 +239,11 @@ namespace NeoRingLink
                     if (Remote.Allowed) { nonce = Random16(); answer = Join(answer, nonce); }
                     else answer = Encoding.UTF8.GetBytes("ERR Управление выключено на компьютере");
                 }
+                if (type == 10 || type == 13)
+                {
+                    if (!far && once.Length > 0) { nonce = Random16(); answer = Join(answer, nonce); }
+                    else answer = Encoding.UTF8.GetBytes("ERR камера работает только в домашней сети");
+                }
                 if (type == 2 || type == 5)
                     try
                     {
@@ -246,15 +254,17 @@ namespace NeoRingLink
                         if (file != null) Received(file);
                     }
                     catch (Exception ex) { answer = Encoding.UTF8.GetBytes("ERR " + ex.Message); }
-                if (type == 4 || type == 6 || type == 7 || type == 9)
+                if (type == 4 || type == 6 || type == 7 || type == 9 || type == 11 || type == 12)
                     try
                     {
-                        if ((type == 7 || type == 9) && once.Length == 0) throw new Exception("обновите NeoRing на телефоне до версии 1.3");
-                        answer = type == 9 ? Join(answer, Spaces.Phone(p)) : Join(answer, type == 7 ? Vds.Phone(p) : type == 4 ? Memory.List() : Memory.Get(p[0] != 0, Encoding.UTF8.GetString(p, 1, p.Length - 1)));
+                        if ((type == 7 || type == 9 || type == 11 || type == 12) && once.Length == 0) throw new Exception("обновите NeoRing на телефоне до версии 1.3");
+                        answer = type == 12 ? Join(answer, Money.Phone(p)) : type == 11 ? Join(answer, Grok.Phone(p)) : type == 9 ? Join(answer, Spaces.Phone(p)) : Join(answer, type == 7 ? Vds.Phone(p) : type == 4 ? Memory.List() : Memory.Get(p[0] != 0, Encoding.UTF8.GetString(p, 1, p.Length - 1)));
                     }
                     catch (Exception ex) { answer = Encoding.UTF8.GetBytes("ERR " + ex.Message); }
                 Reply(s, k, type, iv, answer);
-                if (nonce != null) Remote.Serve(c, new Channel(s, k.Mac, iv, nonce));
+                if (nonce != null && type == 10) PhoneCamera.Serve(c, k.Mac, iv, nonce, p.Length > 0 && p[0] == 2);
+                else if (nonce != null && type == 13) Webcam.Wait(c, new Channel(s, k.Mac, iv, nonce));
+                else if (nonce != null) Remote.Serve(c, new Channel(s, k.Mac, iv, nonce));
                 return;
             }
         }
@@ -264,9 +274,9 @@ namespace NeoRingLink
     {
         static readonly Brush Cy = Br(0x22, 0xE6, 0xFF), Mg = Br(0xFF, 0x3D, 0xA8), Soft = Br(0xD8, 0xF6, 0xFF), Dim = Br(0x8F, 0xB4, 0xC8), Dark = Br(0x11, 0x1A, 0x2B);
         readonly TextBlock code = new TextBlock { FontSize = 34, Foreground = Brushes.White, FontFamily = new FontFamily("Consolas"), HorizontalAlignment = HorizontalAlignment.Center };
-        readonly TextBlock status = new TextBlock { TextWrapping = TextWrapping.Wrap, Foreground = Cy, Margin = new Thickness(0, 14, 0, 0) };
+        readonly TextBlock status = new TextBlock { TextWrapping = TextWrapping.Wrap, Foreground = Cy, Margin = new Thickness(0, 8, 0, 0) };
         public bool Quit;
-        readonly Image qr = new Image { Width = 200, Height = 200, SnapsToDevicePixels = true, HorizontalAlignment = HorizontalAlignment.Left };
+        readonly Image qr = new Image { Width = 150, Height = 150, SnapsToDevicePixels = true, HorizontalAlignment = HorizontalAlignment.Left };
         string plain;
         // NR1/код/адрес дома/адрес для интернета. Телефон получает всё сразу, вводить ничего не нужно.
         public static string Pairing(string code)
@@ -284,13 +294,13 @@ namespace NeoRingLink
         static TextBlock Text(string s, Brush b, double size, double top) { return new TextBlock { Text = s, Foreground = b, FontSize = size, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, top, 0, 0) }; }
         static Button Btn(string s, RoutedEventHandler h)
         {
-            var b = new Button { Content = s, Foreground = Cy, Background = Dark, BorderBrush = Cy, Padding = new Thickness(14, 7, 14, 7), Margin = new Thickness(0, 0, 10, 0), Cursor = Cursors.Hand };
+            var b = new Button { Content = s, Foreground = Cy, Background = Dark, BorderBrush = Cy, Padding = new Thickness(10, 5, 10, 5), Margin = new Thickness(0, 0, 8, 0), Cursor = Cursors.Hand };
             b.Click += h; return b;
         }
         public LinkWindow(string first, Func<string> renew)
         {
-            Title = "NeoRing Link"; Width = 500; SizeToContent = SizeToContent.Height; WindowStyle = WindowStyle.None; AllowsTransparency = true; Background = Brushes.Transparent;
-            ResizeMode = ResizeMode.CanMinimize; WindowStartupLocation = WindowStartupLocation.CenterScreen; FontFamily = new FontFamily("Bahnschrift, Segoe UI"); FontSize = 14;
+            Title = "NeoRing Link"; Width = 430; MaxHeight = SystemParameters.WorkArea.Height; SizeToContent = SizeToContent.Height; WindowStyle = WindowStyle.None; AllowsTransparency = true; Background = Brushes.Transparent;
+            ResizeMode = ResizeMode.CanMinimize; WindowStartupLocation = WindowStartupLocation.CenterScreen; FontFamily = new FontFamily("Bahnschrift, Segoe UI"); FontSize = 13;
             var frame = new Path { Fill = Br(9, 13, 24), Stroke = Cy, StrokeThickness = 1.5, Effect = new DropShadowEffect { Color = Color.FromRgb(0x22, 0xE6, 0xFF), BlurRadius = 16, ShadowDepth = 0 } };
             SizeChanged += delegate
             {
@@ -298,50 +308,57 @@ namespace NeoRingLink
                 var f = new PathFigure { StartPoint = new Point(l + c, l), IsClosed = true };
                 f.Segments.Add(new PolyLineSegment(new[] { new Point(w, l), new Point(w, h - c), new Point(w - c, h), new Point(l, h), new Point(l, l + c) }, true));
                 frame.Data = new PathGeometry(new[] { f });
+                // Если открыли «Подробнее», окно не должно уходить за край экрана.
+                var area = SystemParameters.WorkArea; if (IsLoaded && Top + ActualHeight > area.Bottom) Top = Math.Max(area.Top, area.Bottom - ActualHeight);
             };
             var close = Btn("✕", delegate { Close(); }); close.Margin = new Thickness(0); close.Padding = new Thickness(9, 3, 9, 3); close.ToolTip = "Свернуть в трей";
             System.Windows.Automation.AutomationProperties.SetName(close, "Свернуть в трей");
             DockPanel.SetDock(close, Dock.Right);
             var bar = new DockPanel { Background = Brushes.Transparent };
-            bar.Children.Add(close); bar.Children.Add(Text("NeoRing Link", Brushes.White, 20, 0));
+            bar.Children.Add(close); bar.Children.Add(Text("NeoRing Link", Brushes.White, 17, 0));
             bar.MouseLeftButtonDown += delegate(object o, MouseButtonEventArgs e) { if (e.ButtonState == MouseButtonState.Pressed) DragMove(); };
 
             ShowCode(first);
-            var buttons = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 18, 0, 0) };
-            buttons.Children.Add(Btn("Папка с записями", delegate { try { Directory.CreateDirectory(Store.Voice); Process.Start(Store.Voice); } catch (Exception ex) { Say(ex.Message); } }));
+            var buttons = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 10, 0, 0) };
+            buttons.Children.Add(Btn("Записи", delegate { try { Directory.CreateDirectory(Store.Voice); Process.Start(Store.Voice); } catch (Exception ex) { Say(ex.Message); } }));
             buttons.Children.Add(Btn("Сервер", delegate { ShowServer(); }));
             buttons.Children.Add(Btn("Новый код", delegate
             {
                 if (MessageBox.Show(this, "Телефон отключится, пока вы не введёте на нём новый код. Сменить?", "NeoRing Link", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
                 try { ShowCode(renew()); Say("Код изменён. Введите его на телефоне."); } catch (Exception ex) { Say(ex.Message); }
             }));
-            var auto = new CheckBox { Content = "Запускать вместе с Windows", Foreground = Soft, Margin = new Thickness(0, 16, 0, 0), IsChecked = Store.AutoStart };
+            var auto = new CheckBox { Content = "Запускать вместе с Windows", Foreground = Soft, Margin = new Thickness(0, 12, 0, 0), IsChecked = Store.AutoStart };
             auto.Click += delegate { try { Store.AutoStart = auto.IsChecked == true; } catch (Exception ex) { Say(ex.Message); } };
 
-            var mouse = new CheckBox { Content = "Разрешить управлять мышью и клавиатурой с телефона", Foreground = Soft, Margin = new Thickness(0, 10, 0, 0), IsChecked = Remote.Allowed };
+            var mouse = new CheckBox { Content = "Управлять компьютером с телефона", ToolTip = "Мышь, клавиатура, рабочие области и Grok Build", Foreground = Soft, Margin = new Thickness(0, 7, 0, 0), IsChecked = Remote.Allowed };
             mouse.Click += delegate { Remote.Allowed = mouse.IsChecked == true; if (!Remote.Allowed) Remote.Stop(); try { Store.SaveAllowed(); } catch (Exception ex) { Say(ex.Message); } };
 
-            var p = new StackPanel { Margin = new Thickness(42, 32, 42, 40) };
+            var p = new StackPanel { Margin = new Thickness(32, 24, 32, 30) };
             p.Children.Add(bar);
-            p.Children.Add(Text("Код для телефона", Dim, 13, 18));
-            var row = new DockPanel { Margin = new Thickness(0, 6, 0, 0) };
+            p.Children.Add(Text("Код для телефона", Dim, 12, 8));
+            var row = new DockPanel { Margin = new Thickness(0, 4, 0, 0) };
             var copy = Btn("Скопировать", delegate { try { Clipboard.SetDataObject(code.Text, true); Say("Код скопирован. Вставьте его в приложении на телефоне. Другим его не пересылайте."); } catch (Exception) { Say("Не удалось скопировать: буфер обмена занят. Попробуйте ещё раз."); } });
             copy.Margin = new Thickness(10, 0, 0, 0); copy.ToolTip = "Скопировать код для телефона";
-            DockPanel.SetDock(copy, Dock.Right); row.Children.Add(copy); code.FontSize = 30;
-            row.Children.Add(new Border { BorderBrush = Mg, BorderThickness = new Thickness(1), Background = Dark, Padding = new Thickness(8, 10, 8, 10), Child = code });
+            DockPanel.SetDock(copy, Dock.Right); row.Children.Add(copy); code.FontSize = 22;
+            row.Children.Add(new Border { BorderBrush = Mg, BorderThickness = new Thickness(1), Background = Dark, Padding = new Thickness(8, 5, 8, 5), Child = code });
             p.Children.Add(row);
-            var scan = new DockPanel { Margin = new Thickness(0, 14, 0, 0) };
+            var scan = new DockPanel { Margin = new Thickness(0, 10, 0, 0) };
             System.Windows.Automation.AutomationProperties.SetName(qr, "QR-код для подключения телефона");
             DockPanel.SetDock(qr, Dock.Left); scan.Children.Add(qr);
-            var how = Text("Откройте NeoRing на телефоне, нажмите «Сканировать QR-код» и наведите камеру сюда.\n\nНикому не показывайте этот код: он даёт доступ к компьютеру.", Soft, 14, 0); how.Margin = new Thickness(16, 0, 0, 0); how.VerticalAlignment = VerticalAlignment.Center;
+            var how = Text("Откройте NeoRing на телефоне, нажмите «Сканировать QR-код» и наведите камеру сюда.\n\nНикому не показывайте этот код: он даёт доступ к компьютеру.", Soft, 13, 0); how.Margin = new Thickness(14, 0, 0, 0); how.VerticalAlignment = VerticalAlignment.Center;
             scan.Children.Add(how); p.Children.Add(scan); Activated += delegate { DrawQr(); };
-            p.Children.Add(Text("Или введите код вручную на экране «Связь». При первом подключении телефон и компьютер должны быть в одной сети Wi-Fi.", Soft, 14, 12));
-            p.Children.Add(Text("Если телефон не находит компьютер сам, укажите адрес: " + Addresses(), Dim, 13, 10));
-            p.Children.Add(Text("Записи сохраняются в: " + Store.Voice, Dim, 13, 6));
-            p.Children.Add(Text("Общая память: " + Memory.Dir, Dim, 13, 6));
+            var more = new StackPanel { Visibility = Visibility.Collapsed };
+            more.Children.Add(Text("Код можно ввести и вручную: на телефоне вкладка «Девайсы». При первом подключении телефон и компьютер должны быть в одной сети Wi-Fi.", Soft, 12, 10));
+            more.Children.Add(Text("Если телефон не находит компьютер сам, укажите адрес: " + Addresses(), Dim, 12, 6));
+            more.Children.Add(Text("Записи: " + Store.Voice, Dim, 12, 6));
+            more.Children.Add(Text("Общая память: " + Memory.Dir, Dim, 12, 6));
+            Button info = null;
+            info = Btn("Подробнее", delegate { bool open = more.Visibility != Visibility.Visible; more.Visibility = open ? Visibility.Visible : Visibility.Collapsed; info.Content = open ? "Скрыть" : "Подробнее"; });
+            info.Margin = new Thickness(0); buttons.Children.Add(info);
+            if (Environment.GetEnvironmentVariable("NEORING_TEST_MORE") == "1") info.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
             p.Children.Add(status); p.Children.Add(buttons); p.Children.Add(auto); p.Children.Add(mouse);
-            var net = new CheckBox { Content = "Подключаться и через интернет, через ваш сервер (VDS)", Foreground = Soft, Margin = new Thickness(0, 10, 0, 0), IsChecked = Tunnel.On };
-            var netState = Text("", Dim, 13, 4); netState.Margin = new Thickness(20, 4, 0, 0);
+            var net = new CheckBox { Content = "Подключаться и через интернет (ваш сервер VDS)", Foreground = Soft, Margin = new Thickness(0, 7, 0, 0), IsChecked = Tunnel.On };
+            var netState = Text("", Dim, 12, 4); netState.Margin = new Thickness(20, 4, 0, 0);
             net.Click += delegate
             {
                 try
@@ -354,8 +371,8 @@ namespace NeoRingLink
             };
             Tunnel.Changed = delegate(string t) { Dispatcher.BeginInvoke(new Action(delegate { netState.Text = t; netState.Visibility = t.Length == 0 ? Visibility.Collapsed : Visibility.Visible; })); };
             netState.Visibility = Visibility.Collapsed;
-            p.Children.Add(net); p.Children.Add(netState);
-            var root = new Grid(); root.Children.Add(frame); root.Children.Add(p); Content = root;
+            p.Children.Add(net); p.Children.Add(netState); p.Children.Add(more);
+            var root = new Grid(); root.Children.Add(frame); root.Children.Add(new ScrollViewer { Content = p, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Focusable = false }); Content = root;
             Closing += delegate(object o, System.ComponentModel.CancelEventArgs e) { if (!Quit) { e.Cancel = true; Hide(); } };
         }
         ServerWindow server;
@@ -394,6 +411,7 @@ namespace NeoRingLink
         [STAThread]
         static void Main(string[] args)
         {
+            AppContext.SetSwitch("Switch.System.IO.UseLegacyPathHandling", false); AppContext.SetSwitch("Switch.System.IO.BlockLongPaths", false); // папки Grok с русскими именами длиннее 260 знаков
             if (Vds.AnswerSsh(args)) return;
             if (args.Length == 3 && args[0] == "--pair") { Environment.ExitCode = Pair(args[1], args[2]); return; }
             // --test <папка> <код>: только для проверки, слушает лишь этот компьютер и ничего не меняет в настройках.
@@ -416,10 +434,10 @@ namespace NeoRingLink
                     server.Start(test ? IPAddress.Loopback : IPAddress.Any);
                 }
                 catch (Exception ex) { MessageBox.Show("Не удалось запустить приём записей: " + ex.Message, "NeoRing Link"); return; }
-                var win = new LinkWindow(code, delegate { string c = Store.NewCode(); server.SetCode(c); Remote.Stop(); return c; });
+                var win = new LinkWindow(code, delegate { string c = Store.NewCode(); server.SetCode(c); Remote.Stop(); PhoneCamera.Stop(); Webcam.Stop(); return c; });
                 win.Say("Жду телефон…");
                 if (test) Tunnel.Test(Environment.GetEnvironmentVariable("NEORING_TEST_WAN"));
-                Tunnel.Start(); app.Exit += delegate { Tunnel.Stop(); };
+                Tunnel.Start(); app.Exit += delegate { Tunnel.Stop(); Grok.Kill(); };
                 if (test && args.Length == 4)
                 {
                     win.Show();
@@ -448,6 +466,25 @@ namespace NeoRingLink
                 {
                     app.Dispatcher.BeginInvoke(new Action(delegate { bool mem = !f.EndsWith(".m4a"); win.Say((mem ? "В памяти: " : "Получена запись: ") + IOPath.GetFileName(f)); if (!test) tray.ShowBalloonTip(4000, mem ? "Добавлено в общую память" : "Новое голосовое сообщение", IOPath.GetFileName(f), WF.ToolTipIcon.None); }));
                 };
+                CameraWindow cam = null;
+                PhoneCamera.Changed = delegate(bool on)
+                {
+                    app.Dispatcher.BeginInvoke(new Action(delegate
+                    {
+                        if (!on) { if (cam != null) cam.Off(); return; }
+                        if (cam != null) { cam.On(); return; }
+                        if (PhoneCamera.Taken && !test) return; // картинку показывает сама NeoRing
+                        cam = new CameraWindow(); cam.Closed += delegate { cam = null; };
+                        if (test) { cam.ShowActivated = cam.ShowInTaskbar = false; cam.WindowStartupLocation = WindowStartupLocation.Manual; cam.Left = -4000; }
+                        cam.Show();
+                        if (!test) { cam.Activate(); return; }
+                        var tm = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) }; // при проверке: фото, снимок окна, закрытие по файлу
+                        tm.Tick += delegate { if (cam == null) { tm.Stop(); return; } if (File.Exists(IOPath.Combine(Store.Home, "close"))) { cam.Close(); return; } cam.Shoot(); cam.Save(IOPath.Combine(Store.Home, "cam.png")); };
+                        tm.Start();
+                    }));
+                };
+                Webcam.Share(test ? "NeoRing.PhoneWebcam.Test" : "NeoRing.PhoneWebcam");
+                PhoneCamera.Share(test ? "NeoRing.PhoneCamera.Test" : "NeoRing.PhoneCamera");
                 ThreadPool.RegisterWaitForSingleObject(signal, delegate { app.Dispatcher.BeginInvoke(show); }, null, -1, false);
                 ThreadPool.RegisterWaitForSingleObject(serverSignal, delegate { app.Dispatcher.BeginInvoke(new Action(win.ShowServer)); }, null, -1, false);
                 if (args.Contains("--server")) win.ShowServer(); else if (!test && !args.Contains("--tray")) show();

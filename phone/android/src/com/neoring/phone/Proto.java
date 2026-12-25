@@ -34,7 +34,7 @@ import javax.crypto.spec.SecretKeySpec;
  */
 final class Proto {
     static final int PORT = 47800;
-    static final byte PING = 1, UPLOAD = 2, CONTROL = 3, LIST = 4, ADD = 5, GET = 6, SERVER = 7, HELLO = 8, SPACES = 9;
+    static final byte PING = 1, UPLOAD = 2, CONTROL = 3, LIST = 4, ADD = 5, GET = 6, SERVER = 7, HELLO = 8, SPACES = 9, CAMERA = 10, GROK = 11, MONEY = 12, WAIT = 13;
     /** Привязывает соединения к Wi-Fi, чтобы данные не ушли в мобильную сеть. */
     interface Net { void bind(Socket s) throws IOException; void bind(DatagramSocket s) throws IOException; }
     static volatile Net net;
@@ -109,6 +109,8 @@ final class Proto {
         return Arrays.copyOfRange(a, 1, a.length);
     }
     byte[] spaces(InetSocketAddress to, byte[] q) throws IOException, GeneralSecurityException { byte[] a = exchange(to, SPACES, q); needNew(a); return a; }
+    byte[] grok(InetSocketAddress to, byte[] q) throws IOException, GeneralSecurityException { byte[] a = exchange(to, GROK, q); needNew(a); return a; }
+    byte[] money(InetSocketAddress to, byte[] q) throws IOException, GeneralSecurityException { byte[] a = exchange(to, MONEY, q); needNew(a); return a; }
     static String str(ByteBuffer b) { byte[] s = new byte[b.getShort() & 0xFFFF]; b.get(s); return new String(s, StandardCharsets.UTF_8); }
     // Прежняя NeoRingLink отвечает на незнакомый запрос пустым «OK»: нельзя принять это за успех.
     private static void needNew(byte[] a) throws IOException { if (a.length == 0) throw new Refused("Компьютеру нужна новая версия NeoRingLink"); }
@@ -167,16 +169,54 @@ final class Proto {
 
     /** Открывает канал управления мышью. */
     Channel control(InetSocketAddress to) throws IOException, GeneralSecurityException {
-        try { return control(to, false); } catch (OldPc e) { return control(to, true); }
+        try { return channel(to, CONTROL, false, 5000); } catch (OldPc e) { return channel(to, CONTROL, true, 5000); }
     }
-    private Channel control(InetSocketAddress to, boolean old) throws IOException, GeneralSecurityException {
+    /** Соединение, по которому компьютер может попросить включить камеру. Раз в минуту он проверяет связь. */
+    Channel wait(InetSocketAddress to) throws IOException, GeneralSecurityException { return channel(to, WAIT, false, 130_000); }
+    private Channel channel(InetSocketAddress to, byte type, boolean old, int silence) throws IOException, GeneralSecurityException {
         Socket s = new Socket();
         try {
-            byte[] iv = random16(), nonce = talk(s, to, CONTROL, iv, new byte[1], old);
+            byte[] iv = random16(), nonce = talk(s, to, type, iv, new byte[1], old);
             if (nonce.length != 16) throw new IOException("Компьютеру нужна новая версия NeoRingLink");
-            s.setSoTimeout(5000);
+            s.setSoTimeout(silence);
             return new Channel(s, sign(ascii("c-enc"), iv, nonce), sign(ascii("c-mac"), iv, nonce), sign(ascii("s-enc"), iv, nonce), sign(ascii("s-mac"), iv, nonce));
         } catch (IOException | GeneralSecurityException | RuntimeException e) { s.close(); throw e; }
+    }
+
+    /** Открывает канал для кадров камеры. */
+    Video camera(InetSocketAddress to, boolean web) throws IOException, GeneralSecurityException {
+        Socket s = new Socket();
+        try {
+            byte[] iv = random16(), nonce;
+            try { nonce = talk(s, to, CAMERA, iv, new byte[]{(byte) (web ? 2 : 0)}, false); } catch (OldPc e) { nonce = new byte[0]; }
+            if (nonce.length != 16) throw new IOException("Компьютеру нужна новая версия NeoRingLink");
+            s.setSoTimeout(8000);
+            return new Video(s, sign(ascii("v-enc"), iv, nonce), sign(ascii("v-mac"), iv, nonce), sign(ascii("v-ack"), iv, nonce));
+        } catch (IOException | GeneralSecurityException | RuntimeException e) { s.close(); throw e; }
+    }
+    /** Кадр: длина(4) iv(16) AES-CBC(JPEG) подпись(32). Ответ: 1 «дальше» или 2 «выключи», подпись(16). Номер кадра входит в подпись. */
+    static final class Video implements java.io.Closeable {
+        private final Socket s;
+        private final DataInputStream in;
+        private final SecretKeySpec key;
+        private final Mac mac, ack;
+        private long n;
+        Video(Socket s, byte[] e, byte[] m, byte[] a) throws IOException, GeneralSecurityException { this.s = s; in = new DataInputStream(s.getInputStream()); key = new SecretKeySpec(e, "AES"); mac = Channel.mac(m); ack = Channel.mac(a); }
+        /** Отправляет кадр и ждёт ответа. false: на компьютере закрыли окно. */
+        boolean send(byte[] jpeg) throws IOException, GeneralSecurityException {
+            byte[] iv = random16(), num = Channel.num(n++);
+            Cipher c = Cipher.getInstance("AES/CBC/PKCS5Padding");
+            c.init(Cipher.ENCRYPT_MODE, key, new IvParameterSpec(iv));
+            byte[] d = c.doFinal(jpeg), h = ByteBuffer.allocate(4).putInt(d.length).array();
+            mac.update(num); mac.update(h); mac.update(iv); mac.update(d);
+            s.getOutputStream().write(ByteBuffer.allocate(52 + d.length).put(h).put(iv).put(d).put(mac.doFinal()).array());
+            byte[] a = new byte[17];
+            in.readFully(a);
+            ack.update(num); ack.update(a[0]);
+            if (!MessageDigest.isEqual(Arrays.copyOf(ack.doFinal(), 16), Arrays.copyOfRange(a, 1, 17))) throw new IOException("bad answer");
+            return a[0] == 1;
+        }
+        @Override public void close() { try { s.close(); } catch (IOException ignored) { } }
     }
 
     /** Короткие сообщения с ключами на один сеанс. Кадр: длина(2) шифртекст подпись(16), номер кадра входит в подпись. */

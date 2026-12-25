@@ -22,7 +22,10 @@ public class Files extends ContentProvider {
         return f;
     }
     @Override public boolean onCreate() { return true; }
-    @Override public String getType(Uri u) { return String.valueOf(u.getLastPathSegment()).toLowerCase(java.util.Locale.ROOT).endsWith(".png") ? "image/png" : "image/jpeg"; }
+    @Override public String getType(Uri u) { 
+        String n = String.valueOf(u.getLastPathSegment()).toLowerCase(java.util.Locale.ROOT), t = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(n.substring(n.lastIndexOf('.') + 1));
+        return t != null ? t : "application/octet-stream";
+    }
     @Override public ParcelFileDescriptor openFile(Uri u, String mode) throws FileNotFoundException {
         if (!"r".equals(mode)) throw new SecurityException("Только чтение");
         return ParcelFileDescriptor.open(file(u), ParcelFileDescriptor.MODE_READ_ONLY);

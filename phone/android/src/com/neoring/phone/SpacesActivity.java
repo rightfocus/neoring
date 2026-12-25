@@ -7,7 +7,6 @@ import android.content.Intent;
 import android.graphics.BitmapFactory;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
-import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -33,7 +32,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /** Рабочие области компьютера тем же кольцом, что и в NeoRing. Список общий: изменения видны с обеих сторон. */
-public class SpacesActivity extends Activity implements RingView.Listener {
+public class SpacesActivity extends Screen implements RingView.Listener {
     private static final int CY = 0xFF22E6FF, MG = 0xFFFF3DA8, SOFT = 0xFFD8F6FF, MAX = 12, NEW = 255;
     private static class Space { String glyph, name, links; final List<String> texts = new ArrayList<>(); }
     private final ExecutorService net = Executors.newSingleThreadExecutor();
@@ -45,16 +44,15 @@ public class SpacesActivity extends Activity implements RingView.Listener {
     private RingView ring;
     private boolean visible, allowed, loaded, linked;
     private String pc = "";
+    private String change; // область, которую просили изменить
     private String incoming; // ссылка из «Поделиться»
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         ring = new RingView(this);
-        ring.setBackgroundColor(0xFF090D18);
         ring.listener = this;
-        ring.frame = Outbox.frame(this);
         ring.centerIcon = getDrawable(R.drawable.ic_spaces).mutate();
-        setContentView(ring);
+        setContentView(framed("Области", ring));
         if (b == null) shared(getIntent());
         fill();
     }
@@ -72,7 +70,6 @@ public class SpacesActivity extends Activity implements RingView.Listener {
     @Override public void center() { ui.removeCallbacks(poll); load(); }
     @Override public void outside() { if (!loaded) center(); }
     @Override public void cancel() { }
-    @Override public void frame() { ring.frame = !ring.frame; Outbox.frame(this, ring.frame); ring.invalidate(); }
 
     private void shared(Intent i) {
         if (!Intent.ACTION_SEND.equals(i.getAction()) || (i.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return;
@@ -113,6 +110,7 @@ public class SpacesActivity extends Activity implements RingView.Listener {
         }
         say("Рабочие области", allowed ? "Выберите сектор" : "Управление выключено на компьютере");
         offer();
+        if (change != null) { String name = change; change = null; for (int i = 0; i < spaces.size(); i++) if (spaces.get(i).name.equals(name)) { edit(i, spaces.get(i), seen, null); break; } }
     }
     private void read(ByteBuffer b) {
             b.get();
@@ -133,7 +131,7 @@ public class SpacesActivity extends Activity implements RingView.Listener {
         List<RingView.Item> l = new ArrayList<>();
         for (int i = 0; i < spaces.size(); i++) {
             Space s = spaces.get(i); int n = i;
-            l.add(new RingView.Item(icon(s.glyph), s.name, "Открыть, дополнить, изменить", () -> open(n)));
+            l.add(new RingView.Item(icon(s.glyph), s.name, "Смотреть, дополнить, изменить", () -> open(n)));
         }
         if (loaded && spaces.size() < MAX) l.add(new RingView.Item(getDrawable(R.drawable.ic_add).mutate(), "Создать область", "Сайты, программы и тексты", () -> edit(NEW, new Space(), seen, null)));
         ring.setItems(l.toArray(new RingView.Item[0]));
@@ -141,7 +139,7 @@ public class SpacesActivity extends Activity implements RingView.Listener {
 
     // ---- Окна ----
     private int dp(float v) { return Math.round(v * getResources().getDisplayMetrics().density); }
-    private GradientDrawable box(int color) { GradientDrawable g = new GradientDrawable(); g.setColor(0xFF111A2B); g.setStroke(dp(1), color); return g; }
+    private Drawable box(int color) { return Look.soft(this, 0xFF111A2B, color); }
     private Button button(LinearLayout to, String s, int color, Runnable r) {
         Button b = new Button(this);
         b.setText(s); b.setAllCaps(false); b.setTextSize(15); b.setTextColor(0xFFFFFFFF); b.setBackground(box(color)); b.setStateListAnimator(null); b.setMinHeight(dp(48));
@@ -161,41 +159,19 @@ public class SpacesActivity extends Activity implements RingView.Listener {
     private static final int PLAIN = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI;
 
     /** Адрес сайта или null, если это программа или папка на компьютере. */
-    private static String url(String s) {
+    static String url(String s) {
         if (s.matches("(?i)https?://.+")) return s;
         return !s.contains("://") && s.matches("[\\w-]+(\\.[\\w-]+)+([/?#:].*)?") && !s.matches("(?i)[^/?#]+\\.(exe|lnk|bat|cmd|msc|url|txt|docx?|xlsx?|pdf)") ? "https://" + s : null;
     }
+    /** Область открывается отдельной страницей на весь экран. */
     private void open(int n) {
         Space s = spaces.get(n);
-        byte[] at = seen;
-        LinearLayout f = sheet();
-        ScrollView v = new ScrollView(this);
-        v.addView(f);
-        AlertDialog d = new AlertDialog.Builder(this).setTitle(s.name).setView(v).setNegativeButton("Закрыть", null).create();
-        boolean empty = s.links.isEmpty(); // сайтов нет: на компьютере покажется кольцо, вокруг него все области
-        button(f, empty ? "Показать на компьютере" : "Открыть на компьютере", MG, () -> { d.dismiss(); toast("Передаю компьютеру…"); ask(empty ? "Кольцо открыто на компьютере" : "Открыто на компьютере", 3, at, new byte[]{(byte) n}); });
-        if (empty && s.texts.isEmpty()) { TextView t = new TextView(this); t.setText("Здесь пока пусто. Добавьте сайт, программу или текст."); t.setTextColor(SOFT); t.setTextSize(15); t.setPadding(0, dp(12), 0, dp(4)); f.addView(t); }
-        if (!empty) for (String x : s.links.split("\n")) {
-            String u = url(x);
-            TextView t = new TextView(this);
-            t.setText(u == null ? x : x + "  ↗"); t.setTextSize(15); t.setTextColor(u == null ? SOFT : CY); t.setPadding(0, dp(12), 0, dp(12));
-            if (u != null) { t.setContentDescription("Открыть на телефоне: " + x); t.setOnClickListener(y -> { try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(u))); } catch (ActivityNotFoundException e) { toast("Нет браузера"); } }); }
-            f.addView(t);
-        }
-        for (String x : s.texts) {
-            TextView t = new TextView(this);
-            t.setText(x); t.setTextSize(15); t.setTextColor(SOFT); t.setTextIsSelectable(true); t.setBackground(box(0xFF2B5C74)); t.setPadding(dp(12), dp(10), dp(12), dp(10));
-            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2);
-            p.topMargin = dp(10);
-            f.addView(t, p);
-        }
-        EditText add = field(f, "Сайт, программа или текст", "", InputType.TYPE_CLASS_TEXT);
-        button(f, "Добавить", CY, () -> { String x = add.getText().toString().trim(); if (x.isEmpty()) return; d.dismiss(); put(at, n, s.glyph, s.name, (s.links + "\n" + x).trim(), "Добавлено в «" + s.name + "»"); });
-        button(f, "Изменить", 0xFF2B5C74, () -> { d.dismiss(); edit(n, s, at, null); });
-        show(d);
+        startActivityForResult(new Intent(this, SpaceActivity.class).putExtra("n", n).putExtra("seen", seen).putExtra("name", s.name).putExtra("icon", icons.get(s.glyph)), 1);
     }
-    private void show(AlertDialog d) { GradientDrawable g = new GradientDrawable(); g.setColor(0xFF090D18); g.setStroke(dp(1.5f), CY);
-        d.getWindow().setBackgroundDrawable(new android.graphics.drawable.InsetDrawable(g, dp(16)));
+    /** На странице области нажали «Изменить»: ждём свежий список, чтобы не испортить чужие правки. */
+    @Override protected void onActivityResult(int q, int code, Intent d) { super.onActivityResult(q, code, d); if (code == RESULT_OK && d != null) { change = d.getStringExtra("name"); toast("Открываю…"); } }
+    private void show(AlertDialog d) { 
+        d.getWindow().setBackgroundDrawable(new android.graphics.drawable.InsetDrawable(Look.sheet(this), dp(16)));
         d.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE | WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN); d.show(); }
     /** Список мог измениться, пока окно открыто: компьютер сверит отпечаток и не даст испортить чужую область. */
     private void put(byte[] at, int n, String glyph, String name, String links, String ok) {
