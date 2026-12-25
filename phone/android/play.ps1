@@ -15,11 +15,11 @@ Push-Location $PSScriptRoot
 try {
     if (Test-Path build-play) { Remove-Item build-play -Recurse -Force }
     New-Item -ItemType Directory build-play\classes, build-play\gen, build-play\base\manifest, build-play\base\dex | Out-Null
-    # Google не пропустит доступ ко всем фото и показ поверх окон ради вопроса о скриншоте. Без этих строк приложение само прячет раздел «Скриншоты».
+    # Google не пропустит доступ ко всем фото и показ поверх окон ради вопроса о скриншоте. Без этих строк приложение само прячет раздел «Скриншоты». Доступ к уведомлениям для записи оплат тоже убираем.
     [xml]$m = Get-Content AndroidManifest.xml -Raw -Encoding UTF8; $ns = 'http://schemas.android.com/apk/res/android'
     $drop = 'READ_MEDIA_IMAGES', 'READ_EXTERNAL_STORAGE', 'SYSTEM_ALERT_WINDOW', 'REQUEST_IGNORE_BATTERY_OPTIMIZATIONS' | ForEach-Object { "android.permission.$_" }
-    $gone = @($m.manifest.'uses-permission' | Where-Object { $drop -contains $_.GetAttribute('name', $ns) }) + @($m.manifest.application.'activity-alias' | Where-Object { $_.GetAttribute('name', $ns) -eq '.Pair' })
-    if ($gone.Count -ne 5) { throw "Манифест изменился: ожидалось 5 строк, найдено $($gone.Count)" }
+    $gone = @($m.manifest.'uses-permission' | Where-Object { $drop -contains $_.GetAttribute('name', $ns) }) + @($m.manifest.application.'activity-alias' | Where-Object { $_.GetAttribute('name', $ns) -eq '.Pair' }) + @($m.manifest.application.service | Where-Object { $_.GetAttribute('name', $ns) -eq '.PayWatch' }) + @($m.manifest.queries)
+    if ($gone.Count -ne 7) { throw "Манифест изменился: ожидалось 7 строк, найдено $($gone.Count)" }
     $gone | ForEach-Object { [void]$_.ParentNode.RemoveChild($_) }
     $m.Save("$PSScriptRoot\build-play\AndroidManifest.xml")
     & "$bt\aapt2.exe" compile --dir res -o build-play\res.zip; Assert-Ok 'aapt2 compile'

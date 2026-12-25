@@ -119,6 +119,12 @@ public class SetupActivity extends Screen {
         if (ShotJob.offered(this)) text("5. Скриншоты", 19, CY, 26);
         shots = text("", 14, SOFT, 4);
         shotsBtn = button("", MG, v -> shots(!ShotJob.wanted(this)));
+        if (PayWatch.offered(this)) {
+            text("6. Оплаты телефоном", 19, CY, 26);
+            pays = text("", 14, SOFT, 4);
+            paysBtn = button("", 0xFF2B5C74, v -> { if (!PayWatch.on(this)) payStart(); else if (!PayWatch.allowed(this)) payAccess(); else payOff(); });
+            paysApps = button("Выбрать приложения", 0xFF2B5C74, v -> payApps());
+        }
         button("Политика конфиденциальности", 0xFF2B5C74, v -> Privacy.show(this));
 
         ScrollView s = new ScrollView(this);
@@ -248,6 +254,41 @@ public class SetupActivity extends Screen {
         shotsBtn.setText(w && r && o ? "Больше не спрашивать" : w ? "Продолжить настройку" : "Спрашивать после скриншота");
         shotsBtn.setOnClickListener(v -> shots(!(w && r && o)));
     }
+    // ---- Оплаты из уведомлений ----
+    private TextView pays; private Button paysBtn, paysApps;
+    private void showPays() {
+        if (pays == null) return;
+        boolean on = PayWatch.on(this), ok = on && PayWatch.allowed(this); int n = PayWatch.apps(this).size();
+        pays.setText(!on ? "Выключено: расходы вы вносите сами. Если включить, NeoRing будет записывать оплаты из уведомлений банка или кошелька."
+                : !ok ? "Почти готово: разрешите NeoRing доступ к уведомлениям. Без него ничего не записывается."
+                : "Включено. Приложений выбрано: " + n + ". Записано оплат: " + PayWatch.count(this) + ".");
+        paysBtn.setText(!on ? "Включить" : ok ? "Выключить" : "Разрешить доступ");
+        paysApps.setText(on && !ok ? "Выключить" : "Выбрать приложения"); paysApps.setVisibility(on ? View.VISIBLE : View.GONE);
+        paysApps.setOnClickListener(v -> { if (PayWatch.allowed(this)) payApps(); else { PayWatch.disable(this); showPays(); } });
+    }
+    private void payStart() {
+        new android.app.AlertDialog.Builder(this).setTitle("Оплаты из уведомлений").setMessage("Android даёт такой доступ сразу ко всем уведомлениям, в том числе к переписке и кодам. NeoRing обрабатывает только уведомления приложений, которые вы выберете, а остальные пропускает.\n\n"
+                + "Из уведомления берутся сумма, магазин и день. Они попадают в «Деньги» на телефоне и на вашем компьютере. Сам текст не сохраняется.\n\nВыключить можно здесь же в любой момент, записи останутся.").setPositiveButton("Дальше", (d, w) -> payApps()).setNegativeButton("Не включать", null).show();
+    }
+    private void payApps() {
+        java.util.List<String[]> l = PayWatch.choice(this); java.util.Set<String> use = PayWatch.apps(this);
+        String[] names = new String[l.size()]; boolean[] on = new boolean[names.length];
+        for (int i = 0; i < names.length; i++) { names[i] = l.get(i)[1]; on[i] = use.contains(l.get(i)[0]); }
+        android.app.AlertDialog d = new android.app.AlertDialog.Builder(this).setTitle("Чьи уведомления об оплате читать").setMultiChoiceItems(names, on, (q, i, v) -> on[i] = v).setPositiveButton("Готово", null).setNegativeButton("Отмена", null).show();
+        d.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(x -> {
+            java.util.Set<String> now = new java.util.HashSet<>();
+            for (int i = 0; i < names.length; i++) if (on[i]) now.add(l.get(i)[0]);
+            if (now.isEmpty()) { android.widget.Toast.makeText(this, "Выберите хотя бы одно приложение", android.widget.Toast.LENGTH_SHORT).show(); return; }
+            d.dismiss(); PayWatch.enable(this, now); showPays();
+            if (!PayWatch.allowed(this)) payAccess();
+        });
+    }
+    private void payAccess() {
+        new android.app.AlertDialog.Builder(this).setMessage("Сейчас откроются настройки телефона. Включите там доступ для NeoRing.\n\nЕсли переключатель серый или телефон пишет про ограниченные настройки: откройте сведения о приложении NeoRing, нажмите ⋮ вверху, выберите «Разрешить ограниченные настройки» и вернитесь сюда.")
+                .setPositiveButton("Открыть", (d, w) -> { try { startActivity(PayWatch.settings(this)); } catch (android.content.ActivityNotFoundException e) { startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)); } })
+                .setNeutralButton("О приложении", (d, w) -> startActivity(appInfo())).setNegativeButton("Позже", null).show();
+    }
+    private void payOff() { PayWatch.disable(this); showPays(); android.widget.Toast.makeText(this, "Выключено. Прежние записи остались", android.widget.Toast.LENGTH_LONG).show(); }
     private void addWidget() {
         AppWidgetManager m = getSystemService(AppWidgetManager.class);
         if (!m.isRequestPinAppWidgetSupported() || !m.requestPinAppWidget(new ComponentName(this, Widget.class), null, null))
@@ -275,7 +316,7 @@ public class SetupActivity extends Screen {
         back.setText(f ? "Готово: телефон не усыпляет NeoRing." : "Без этого телефон усыпляет NeoRing, и записи могут долго ждать отправки. " + (Privacy.declared(this, Manifest.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS) ? "Нажмите кнопку и согласитесь." : "Нажмите кнопку, найдите в списке NeoRing и снимите ограничение."));
         backBtn.setVisibility(f ? View.GONE : View.VISIBLE);
         showShots();
-        ShotJob.watch(this);
+        ShotJob.watch(this); showPays();
         fill(); showLink(null);
     }
     @Override public void onRequestPermissionsResult(int r, String[] p, int[] g) {

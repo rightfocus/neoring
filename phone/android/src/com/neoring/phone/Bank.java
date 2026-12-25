@@ -188,7 +188,7 @@ public class Bank extends JobService {
             if (v == 0 || t < start || v > 0 && !income || Math.abs(v) > Money.MAX || mine(x, own)) continue;
             String s = x.optString("description").trim(), note = x.isNull("comment") ? "" : x.optString("comment").trim();
             s = (s + (note.isEmpty() ? "" : ", " + note)).replaceAll("\\s+", " ");
-            l.add(new JSONObject().put("id", id(x.getString("id"))).put("kind", v < 0 ? "out" : "in").put("cents", Math.abs(v)).put("text", s.length() > 190 ? s.substring(0, 190) : s).put("day", day.format(new Date(t * 1000))).put("deleted", false).put("bank", "mono").put("bankCents", Math.abs(v)));
+            l.add(new JSONObject().put("id", id("mono:" + x.getString("id"))).put("kind", v < 0 ? "out" : "in").put("cents", Math.abs(v)).put("text", s.length() > 190 ? s.substring(0, 190) : s).put("day", day.format(new Date(t * 1000))).put("deleted", false).put("bank", "mono").put("bankCents", Math.abs(v)).put("at", t * 1000));
         }
         return l;
     }
@@ -201,10 +201,11 @@ public class Bank extends JobService {
         for (String s : own) if (s.startsWith("jar:") && (d.endsWith("«" + s.substring(4) + "»") || d.equals("На " + s.substring(4)) || d.endsWith("\"" + s.substring(4) + "\""))) return true;
         return false;
     }
-    private static String id(String bank) {
+    /** Постоянный номер записи: одна и та же операция всегда даёт один и тот же. */
+    static String id(String bank) {
         try {
             StringBuilder b = new StringBuilder();
-            for (byte x : Arrays.copyOf(MessageDigest.getInstance("SHA-256").digest(("mono:" + bank).getBytes(StandardCharsets.UTF_8)), 16)) b.append(String.format("%02x", x));
+            for (byte x : Arrays.copyOf(MessageDigest.getInstance("SHA-256").digest(bank.getBytes(StandardCharsets.UTF_8)), 16)) b.append(String.format("%02x", x));
             return b.toString();
         } catch (GeneralSecurityException e) { throw new IllegalStateException(e); }
     }

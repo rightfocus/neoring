@@ -64,7 +64,8 @@ public class MoneyActivity extends Screen {
         ScrollView s = new ScrollView(this); s.addView(page);
         setContentView(framed("Деньги", s));
     }
-    @Override protected void onStart() { super.onStart(); if (today) day = LocalDate.now(); read(); sync(); fromBank(false); }
+    @Override protected void onStart() { super.onStart(); if (today) day = LocalDate.now(); read(); sync(); fromBank(false); PayWatch.changed = () -> runOnUiThread(() -> { if (!isDestroyed()) { read(); sync(); } }); }
+    @Override protected void onStop() { super.onStop(); PayWatch.changed = null; }
     @Override protected void onDestroy() { super.onDestroy(); net.shutdownNow(); }
 
     private int dp(float v) { return Math.round(v * getResources().getDisplayMetrics().density); }
@@ -207,7 +208,7 @@ public class MoneyActivity extends Screen {
             if (!d.equals(last)) { last = d; String s; try { s = named(LocalDate.parse(d)); } catch (java.time.DateTimeException e) { s = d; } put(list, text(s, 13, DIM), 14); }
             long v = Money.effect(o); String sum = (v > 0 ? "+" : "") + Money.say(v, c);
             LinearLayout r = row(list, 6); r.setBackground(Look.soft(this, BOX, LINE)); r.setPadding(dp(16), dp(13), dp(16), dp(13)); r.setGravity(Gravity.CENTER_VERTICAL);
-            r.addView(text(title(o) + (o.optString("bank").equals("mono") ? "  · моно" : ""), 15.5f, 0xFFFFFFFF), new LinearLayout.LayoutParams(0, -2, 1));
+            r.addView(text(title(o) + (o.optString("bank").equals("mono") ? "  · моно" : o.optString("source").equals("pay") ? "  · оплата" : ""), 15.5f, 0xFFFFFFFF), new LinearLayout.LayoutParams(0, -2, 1));
             TextView t = text(sum, 16, o.optString("kind").equals("fix") ? CY : v > 0 ? PLUS : MINUS); t.setPadding(dp(10), 0, 0, 0); r.addView(t);
             r.setContentDescription(title(o) + ", " + sum + ". Нажмите, чтобы удалить");
             r.setOnClickListener(x -> new AlertDialog.Builder(this).setTitle(title(o)).setMessage(sum + ". Удалить эту запись на телефоне и компьютере?").setPositiveButton("Удалить", (q, w) -> { try { Money.delete(this, o.optString("id")); read(); sync(); } catch (IOException e) { status.setText("Не сохранилось: " + e.getMessage()); } }).setNegativeButton("Оставить", null).show());

@@ -19,7 +19,7 @@ import org.json.JSONObject;
 /** Доходы и расходы. Живут на телефоне и работают без связи, а при связи сводятся с Money.json на компьютере. */
 final class Money {
     static final long MAX = 100_000_000_000_000L;
-    private static final Object LOCK = new Object();
+    static final Object LOCK = new Object();
 
     private static AtomicFile file(Context c) { return new AtomicFile(new File(c.getFilesDir(), "money.json")); }
     /** Все записи, вместе с удалёнными. Если файл повреждён, бросает ошибку: молча начинать с нуля нельзя. */
@@ -94,12 +94,30 @@ final class Money {
             try {
                 for (JSONObject x : fresh) {
                     JSONObject o = known.get(x.optString("id"));
-                    if (o == null) { touch(x); l.add(x); known.put(x.optString("id"), x); n++; }
+                    long at = x.optLong("at"); x.remove("at"); // время нужно только для сверки
+                    if (o == null) {
+                        // О той же покупке уже сказало уведомление: оставляем запись банка, она точнее. Если ту удалили руками, не возвращаем.
+                        String twin = x.optString("kind").equals("out") ? PayWatch.same(c, x.optString("id"), x.optLong("cents"), at) : null;
+                        JSONObject t = twin == null ? null : known.get(twin);
+                        if (t != null) { if (t.optBoolean("deleted")) x.put("deleted", true); else { t.put("deleted", true); touch(t); } }
+                        touch(x); l.add(x); known.put(x.optString("id"), x); n++;
+                    }
                     else if (!o.optBoolean("deleted") && o.optLong("cents") == o.optLong("bankCents") && o.optLong("cents") != x.optLong("cents")) { o.put("cents", x.optLong("cents")).put("bankCents", x.optLong("cents")); touch(o); more = true; }
                 }
             } catch (JSONException e) { throw new IOException(e); }
             if (n > 0 || more) { save(c, l); dirty(c, true); }
             return n;
+        }
+    }
+    /** Оплата из уведомления. false: такая запись уже есть или деньги ведутся не в гривнах. */
+    static boolean pay(Context c, String id, long cents, String shop, String day) throws IOException {
+        synchronized (LOCK) {
+            List<JSONObject> l = all(c);
+            if (!sign(l).equals("₴")) return false;
+            for (JSONObject o : l) if (o.optString("id").equals(id)) return false;
+            try { JSONObject o = new JSONObject().put("id", id).put("kind", "out").put("cents", cents).put("text", shop).put("day", day).put("deleted", false).put("source", "pay"); touch(o); l.add(o); } catch (JSONException e) { throw new IOException(e); }
+            save(c, l); dirty(c, true);
+            return true;
         }
     }
     static void delete(Context c, String id) throws IOException {
