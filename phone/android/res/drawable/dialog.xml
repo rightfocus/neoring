@@ -1,0 +1,1 @@
+<inset xmlns:android="http://schemas.android.com/apk/res/android" android:inset="14dp"><shape><gradient android:angle="315" android:startColor="#10203A" android:centerColor="#101528" android:endColor="#251231"/><corners android:radius="24dp"/></shape></inset>

@@ -5,11 +5,7 @@ import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.pm.PackageManager;
-import android.media.AudioAttributes;
-import android.media.AudioFocusRequest;
 import android.media.AudioManager;
-import android.media.MediaRecorder;
-import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -17,22 +13,16 @@ import android.os.SystemClock;
 import android.view.HapticFeedbackConstants;
 import android.view.KeyEvent;
 import android.view.WindowManager;
-import java.io.File;
-import java.io.IOException;
-import java.text.SimpleDateFormat;
-import java.util.Date;
 import java.util.Locale;
 
-/** Прозрачное окно с кольцом поверх текущей программы. Пока оно на экране, можно писать звук. */
+/** Прозрачное окно с кольцом поверх текущей программы. Пишет звук служба RecordService. */
 public class RingActivity extends Activity implements RingView.Listener {
     private final Handler ui = new Handler(Looper.getMainLooper());
     private RingView ring;
-    private MediaRecorder rec;
-    private File temp;
-    private long started, created;
+    private final Runnable tick = this::tick;
+    private long created;
     private boolean leaving;
     private AudioManager audio;
-    private AudioFocusRequest focus;
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
@@ -40,21 +30,27 @@ public class RingActivity extends Activity implements RingView.Listener {
         audio = getSystemService(AudioManager.class);
         ring = new RingView(this);
         ring.listener = this;
-        ring.frame = Outbox.frame(this);
         ring.centerIcon = getDrawable(R.drawable.ic_mic).mutate();
         ring.setItems(
                 item(R.drawable.ic_mic, "Голосовое", "Записать и отправить на компьютер", this::record),
-                item(R.drawable.ic_web, "Браузер", "Открыть браузер", () -> leave(() -> open(Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_BROWSER)))),
+                item(R.drawable.ic_web, "Браузер", "Открыть браузер", () -> go(Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_BROWSER))),
                 item(R.drawable.ic_music, "Музыка", "Пауза / играть", () -> leave(() -> media(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE))),
                 item(R.drawable.ic_next, "Дальше", "Следующий трек", () -> leave(() -> media(KeyEvent.KEYCODE_MEDIA_NEXT))),
-                item(R.drawable.ic_mouse, "Пульт", "Мышь и джойстик компьютера", () -> leave(() -> open(new Intent(this, RemoteActivity.class)))),
-                item(R.drawable.ic_link, "Связь", "Компьютер и настройки", () -> leave(() -> open(new Intent(this, SetupActivity.class)))),
-                item(R.drawable.ic_memory, "Память", "Общие скриншоты и промты", () -> leave(() -> open(new Intent(this, MemoryActivity.class)))),
-                item(R.drawable.ic_server, "Сервер", "Действия на вашем VDS", () -> leave(() -> open(new Intent(this, ServerActivity.class)))),
+                item(R.drawable.ic_money, "Деньги", "Записать доход или расход", () -> go(new Intent(this, QuickMoney.class))),
+                item(R.drawable.ic_tuner, "Тюнер", "Настроить гитару", () -> go(new Intent(this, TunerActivity.class))),
+                item(R.drawable.ic_mouse, "Пульт", "Мышь и джойстик компьютера", () -> go(new Intent(this, RemoteActivity.class))),
+                item(R.drawable.ic_link, "Связь", "Компьютер и настройки", () -> go(new Intent(this, SetupActivity.class))),
+                item(R.drawable.ic_spaces, "Области", "Рабочие области компьютера", () -> go(new Intent(this, SpacesActivity.class))),
+                item(R.drawable.ic_camera, "Камера", "Показать компьютеру", () -> go(new Intent(this, CameraActivity.class))),
+                item(R.drawable.ic_memory, "Память", "Общие скриншоты и промты", () -> go(new Intent(this, MemoryActivity.class))),
+                item(R.drawable.ic_server, "Сервер", "Действия на вашем VDS", () -> go(new Intent(this, ServerActivity.class))),
                 item(R.drawable.ic_volume, "Громкость", "Показать регулятор", () -> leave(() -> audio.adjustSuggestedStreamVolume(AudioManager.ADJUST_SAME, AudioManager.USE_DEFAULT_STREAM_TYPE, AudioManager.FLAG_SHOW_UI))));
         setContentView(ring);
         getWindow().setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT);
         ring.post(() -> ring.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS));
+        // Прошлый результат уже неинтересен, а идущую запись показываем.
+        if (RecordService.state >= RecordService.SENT) RecordService.state = RecordService.IDLE;
+        ring.post(tick);
         // Запись начинается сразу, только если нажали микрофон на нашем виджете: снаружи .RingVoice недоступен.
         if (b == null && getIntent().getComponent() != null && getIntent().getComponent().getClassName().endsWith(".RingVoice")) ring.post(this::record);
         if (Outbox.waiting(this).length > 0) new Thread(() -> Outbox.flush(getApplicationContext())).start();
@@ -65,14 +61,14 @@ public class RingActivity extends Activity implements RingView.Listener {
     @Override protected void onNewIntent(Intent i) {
         // Система могла восстановить окно ради этого же нажатия: тогда оно не должно его закрыть.
         if (SystemClock.uptimeMillis() - created < 500) return;
-        if (rec != null) finishRecording(); else leave(null);
+        if (recording()) { RecordService.finish(); tick(); } else leave(null);
     }
-    @Override public void onBackPressed() { if (rec != null) finishRecording(); else leave(null); }
-    @Override public void center() { if (rec != null) finishRecording(); else record(); }
-    @Override public void frame() { ring.frame = !ring.frame; Outbox.frame(this, ring.frame); }
-    @Override public void outside() { if (rec == null) leave(null); }
+    @Override public void onBackPressed() { leave(null); }
+    @Override public void center() { if (recording()) { RecordService.finish(); tick(); } else record(); }
+    @Override public void outside() { leave(null); }
     @Override public void cancel() {
-        if (stop() != null) temp.delete();
+        RecordService.cancel();
+        tick();
         say("Запись удалена", "");
         ui.postDelayed(() -> leave(null), 700);
     }
@@ -80,7 +76,14 @@ public class RingActivity extends Activity implements RingView.Listener {
     private void leave(Runnable then) {
         if (leaving) return;
         leaving = true;
+        if (recording()) android.widget.Toast.makeText(this, "Запись продолжается. Чтобы закончить, откройте кольцо.", android.widget.Toast.LENGTH_LONG).show();
         ring.close(() -> { if (then != null) then.run(); finish(); overridePendingTransition(0, 0); });
+    }
+    /** На экране блокировки без отпечатка или пароля работают только голос, музыка и громкость. */
+    private void go(Intent i) {
+        android.app.KeyguardManager k = getSystemService(android.app.KeyguardManager.class);
+        if (!k.isKeyguardLocked()) { leave(() -> open(i)); return; }
+        k.requestDismissKeyguard(this, new android.app.KeyguardManager.KeyguardDismissCallback() { @Override public void onDismissSucceeded() { leave(() -> open(i)); } });
     }
     private void open(Intent i) {
         try { startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); }
@@ -93,91 +96,57 @@ public class RingActivity extends Activity implements RingView.Listener {
     private void say(String title, String hint) { ring.title = title; ring.hint = hint; ring.invalidate(); }
 
     private void record() {
-        if (rec != null || leaving) return;
+        if (leaving || recording() || RecordService.state == RecordService.STARTING) return;
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 1);
             return;
         }
-        temp = new File(getCacheDir(), "recording.m4a");
-        MediaRecorder r = Build.VERSION.SDK_INT >= 31 ? new MediaRecorder(this) : new MediaRecorder();
-        try {
-            r.setAudioSource(MediaRecorder.AudioSource.MIC);
-            r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
-            r.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
-            r.setAudioChannels(1);
-            r.setAudioSamplingRate(44100);
-            r.setAudioEncodingBitRate(96000);
-            r.setMaxFileSize(60L * 1024 * 1024); // больше компьютер не примет, это около 80 минут
-            r.setOnInfoListener((m, what, extra) -> { if (what == MediaRecorder.MEDIA_RECORDER_INFO_MAX_FILESIZE_REACHED) finishRecording(); });
-            r.setOutputFile(temp);
-            r.prepare();
-            focus = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
-                    .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
-                    .setOnAudioFocusChangeListener(x -> { }).build();
-            audio.requestAudioFocus(focus); // музыка на время записи замолчит
-            r.start();
-        } catch (IOException | RuntimeException e) {
-            r.release();
-            releaseFocus();
-            say("Не удалось начать запись", "Возможно, микрофон занят");
-            return;
-        }
-        rec = r;
-        started = SystemClock.elapsedRealtime();
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        ring.recording = true;
-        ring.centerIcon = getDrawable(R.drawable.ic_stop).mutate();
+        RecordService.start(this);
         tick();
     }
     @Override public void onRequestPermissionsResult(int code, String[] p, int[] r) {
         if (r.length > 0 && r[0] == PackageManager.PERMISSION_GRANTED) record();
         else say("Нет доступа к микрофону", "Разрешите его в настройках");
     }
+    /** Показывает, что делает служба записи, пока ей есть что сказать. */
     private void tick() {
-        if (rec == null) return;
-        long s = (SystemClock.elapsedRealtime() - started) / 1000;
-        ring.level = (float) Math.min(1, Math.sqrt(rec.getMaxAmplitude() / 32767f) * 1.3);
-        say(String.format(Locale.ROOT, "Запись %d:%02d", s / 60, s % 60), "Центр: стоп и отправить");
-        ui.postDelayed(this::tick, 80);
+        ui.removeCallbacks(tick);
+        if (leaving) return;
+        int st = RecordService.state;
+        boolean rec = st == RecordService.RECORDING;
+        if (rec != ring.recording) {
+            ring.recording = rec; ring.level = 0;
+            ring.centerIcon = getDrawable(rec ? R.drawable.ic_stop : R.drawable.ic_mic).mutate();
+            if (rec) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        }
+        switch (st) {
+            case RecordService.RECORDING:
+                long s = (SystemClock.elapsedRealtime() - RecordService.started) / 1000;
+                ring.level = RecordService.level();
+                say(String.format(Locale.ROOT, "Запись %d:%02d", s / 60, s % 60), "Центр: стоп, мимо: свернуть");
+                break;
+            case RecordService.SENDING: say("Отправляю…", "Кольцо можно закрыть"); break;
+            case RecordService.SENT: done("Сохранено", "Запись уже на компьютере", 1300); return;
+            case RecordService.LATER: done("Отправлю позже", RecordService.error, 2800); return;
+            case RecordService.FAILED: RecordService.state = RecordService.IDLE; say("Не удалось записать", RecordService.error); return;
+            case RecordService.SHORT: RecordService.state = RecordService.IDLE; say("Слишком коротко", "Запись не сохранена"); return;
+            case RecordService.IDLE: return;
+        }
+        ui.postDelayed(tick, 80);
     }
-    private void releaseFocus() { if (focus != null) { audio.abandonAudioFocusRequest(focus); focus = null; } }
-
-    /** Останавливает запись. Возвращает файл или null, если записать ничего не успели. */
-    private File stop() {
-        MediaRecorder r = rec;
-        rec = null;
-        boolean ok = true;
-        try { r.stop(); } catch (RuntimeException e) { ok = false; temp.delete(); }
-        r.release();
-        releaseFocus();
-        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        ring.recording = false; ring.level = 0;
-        ring.centerIcon = getDrawable(R.drawable.ic_mic).mutate();
-        return ok ? temp : null;
+    private void done(String title, String hint, int wait) {
+        RecordService.state = RecordService.IDLE;
+        say(title, hint);
+        ring.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+        ui.postDelayed(() -> { if (RecordService.state == RecordService.IDLE) leave(null); }, wait);
     }
-    private void finishRecording() {
-        File f = stop();
-        if (f == null) { say("Слишком коротко", "Запись не сохранена"); return; }
-        StringBuilder id = new StringBuilder();
-        for (byte b : Proto.random16()) id.append(String.format("%02x", b));
-        File to = new File(Outbox.dir(this), id + "_" + new SimpleDateFormat("yyyy-MM-dd HH-mm-ss", Locale.ROOT).format(new Date()) + ".m4a");
-        if (!f.renameTo(to)) { say("Не удалось сохранить запись", "Проверьте свободное место"); return; }
-        Outbox.retryLater(this); // если окно закроют раньше, чем запись уйдёт
-        say("Отправляю…", "Ищу компьютер");
-        new Thread(() -> {
-            String error = Outbox.flush(getApplicationContext());
-            ui.post(() -> {
-                if (rec != null) return; // уже идёт следующая запись
-                if (error == null) say("Сохранено", "Запись уже на компьютере"); else say("Отправлю позже", error);
-                ring.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
-                ui.postDelayed(() -> { if (rec == null) leave(null); }, error == null ? 1300 : 2800);
-            });
-        }).start();
-    }
-    // Экран погас или открыли другую программу: записанное не теряем.
+    private static boolean recording() { return RecordService.state == RecordService.RECORDING; }
+    @Override protected void onStart() { super.onStart(); RecordService.shown = true; }
+    // Окно закрывается, а запись продолжается в службе.
     @Override protected void onStop() {
         super.onStop();
-        if (rec != null) finishRecording();
+        RecordService.shown = false;
+        ui.removeCallbacks(tick);
         if (!isFinishing()) finish();
     }
 }

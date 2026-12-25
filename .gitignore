@@ -29,6 +29,13 @@ backup-*/
 *.idsig
 *.keystore
 phone/android/build/
+phone/android/build-play/
+play-key/
+*.jks
+*.aab
 NeoRingLink.key
 NeoRingLink.received
 NeoRingLink.nomouse
+
+# Сборка в облаке
+/out/

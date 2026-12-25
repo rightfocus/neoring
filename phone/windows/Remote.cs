@@ -19,6 +19,7 @@ namespace NeoRingLink
         [StructLayout(LayoutKind.Sequential)] struct INPUT { public uint type; public U u; }
         [DllImport("user32.dll", SetLastError = true)] static extern uint SendInput(uint n, INPUT[] i, int size);
         public static string LogFile; // в режиме проверки события пишутся сюда и компьютером не управляют
+        [DllImport("user32.dll")] static extern uint MapVirtualKey(uint code, uint type);
         static readonly object gate = new object();
 
         static void Send(string log, params INPUT[] i)
@@ -34,8 +35,9 @@ namespace NeoRingLink
         public static void Key(int vk, bool down)
         {
             // Стрелки, Win, Home и подобные клавиши «расширенные», иначе Windows примет их за цифровой блок.
+            // Код самой клавиши нужен играм: многие смотрят только на него.
             bool ext = vk >= 0x21 && vk <= 0x2E || vk == 0x5B || vk >= 0xA6 && vk <= 0xB7;
-            Send("key " + vk.ToString("X2") + " " + down, K((ushort)vk, 0, (ext ? 1u : 0) | (down ? 0 : 2u)));
+            Send("key " + vk.ToString("X2") + " " + down, K((ushort)vk, (ushort)MapVirtualKey((uint)vk, 0), (ext ? 1u : 0) | (down ? 0 : 2u)));
         }
         public static void Type(string s)
         {
@@ -150,6 +152,7 @@ namespace NeoRingLink
                     byte[] d = ch.Read();
                     switch (d[0])
                     {
+                        case 9: Desk.ShowRing(); break;
                         case 1: Input.Move(Short(d, 1), Short(d, 3)); break;
                         case 2: if (d[1] > 2) break; if (d[2] != 0) buttons.Add(d[1]); else buttons.Remove(d[1]); Input.Button(d[1], d[2] != 0); break;
                         case 3: Input.Wheel(Short(d, 1), false); break;

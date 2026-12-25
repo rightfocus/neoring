@@ -28,24 +28,49 @@ import java.util.Locale;
 class RemoteView extends View {
     private static final int CY = 0x22E6FF, MG = 0xFF3DA8, BG = 0x090D18, SOFT = 0xD8F6FF, DIM = 0x8FB4C8;
     static class Btn {
-        String text; final Runnable down, up; final RectF r = new RectF(); boolean on; float heat;
+        String text; final Runnable down; Runnable up; final RectF r = new RectF(); boolean on, lock, round; float heat; String hint; int span = 2, row = -1; // ширина: 2 обычная, 1 половина, 4 двойная; row: всегда справа в этой строке
         Btn(String t, Runnable d, Runnable u) { text = t; down = d; up = u; }
     }
     /** Чем занят палец. */
     private static class Finger { int role; Btn b; float x, y, x0, y0, far; long t; }
-    private static final int STICK = 1, PAD = 2, SCROLL = 3, BUTTON = 4, TOP = 5;
+    private static final int STICK = 1, PAD = 2, SCROLL = 3, BUTTON = 4, TOP = 5, WALK = 6, CROSS = 7;
 
     Remote remote;
     Runnable openSetup;
-    float speed = 1;
-    private boolean frame;
-    private final Btn frameBtn = new Btn("", null, () -> frame(!frame));
+    float speed = 1;                 // тачпад
+    float joy = 1, dead = .07f;      // джойстик: скорость и доля хода у центра, на которую он не отвечает
+    boolean flip, swap, buzz = true; // вверх и вниз наоборот, стики местами, вибрация
     boolean on; String status = "", window = ""; int cpu, ram;
+    final Btn back = new Btn("‹", null, null), sections = new Btn("≡ Меню", null, null), plain = new Btn("Обычный пульт", null, () -> mode(false)), tune = new Btn("Настройки", null, null); // настройки джойстика // верхняя полоса
     final List<Btn> keys = new ArrayList<>();   // сетка быстрых кнопок
     final Btn[] mouse = {
             new Btn("ЛЕВАЯ", () -> remote.button(Remote.LEFT, true), () -> remote.button(Remote.LEFT, false)),
             new Btn("●", () -> remote.button(Remote.MIDDLE, true), () -> remote.button(Remote.MIDDLE, false)),
             new Btn("ПРАВАЯ", () -> remote.button(Remote.RIGHT, true), () -> remote.button(Remote.RIGHT, false))};
+    // Режим геймпада. Игра на компьютере видит обычные клавиши и мышь, поэтому драйвер не нужен.
+    private static final int[] WASD = {0x57, 0x44, 0x53, 0x41}, ARROWS = {0x26, 0x27, 0x28, 0x25}; // вверх, вправо, вниз, влево
+    boolean game; Runnable modeChanged;
+    private final Btn lt = play("LT", "прицел", () -> remote.button(Remote.RIGHT, true), () -> remote.button(Remote.RIGHT, false)), lb = play("LB", "Q", 0x51),
+            rb = play("RB", "F", 0x46), rt = play("RT", "огонь", () -> remote.button(Remote.LEFT, true), () -> remote.button(Remote.LEFT, false)),
+            ba = play("A", "пробел", 0x20), bb = play("B", "Ctrl", 0x11), bx = play("X", "R", 0x52), by = play("Y", "E", 0x45),
+            run = play("Бег", "Shift", this::run, null);
+    final List<Btn> menu = new ArrayList<>(); // середина геймпада
+    private final Btn[] shoulders = {lt, lb, rb, rt}, face = {ba, bb, bx, by};
+    private float wx, wy, wr, nx, ny, cx, cy, cr; private int walk, cross;
+    { for (Btn b : face) b.round = true; menu.add(run); menu.add(play("Tab", null, 0x09)); menu.add(play("Esc", null, 0x1B)); menu.add(play("Enter", null, 0x0D)); }
+    private Btn play(String t, String hint, int vk) { return play(t, hint, () -> remote.key(vk, true), () -> remote.key(vk, false)); }
+    private static Btn play(String t, String hint, Runnable a, Runnable b) { Btn x = new Btn(t, a, b); x.hint = hint; return x; }
+    private void run() { run.lock = !run.lock; remote.key(0x10, run.lock); }
+    void mode(boolean g) { release(); game = g; place(); if (modeChanged != null) modeChanged.run(); }
+    /** Нажимает и отпускает только то, что изменилось. Биты: вверх, вправо, вниз, влево. */
+    private void hold(int[] vk, int was, int now) { for (int i = 0; i < 4; i++) if (((was ^ now) >> i & 1) != 0) remote.key(vk[i], (now >> i & 1) != 0); }
+    /** Восемь направлений, около центра ничего. */
+    private static int side(float x, float y, float dead) {
+        float m = (float) Math.hypot(x, y);
+        return m < dead ? 0 : (y < -.38f * m ? 1 : 0) | (x > .38f * m ? 2 : 0) | (y > .38f * m ? 4 : 0) | (x < -.38f * m ? 8 : 0);
+    }
+    private void walk(int now) { hold(WASD, walk, now); walk = now; }
+    private void cross(int now) { if (now != cross && now != 0) tick(); hold(ARROWS, cross, now); cross = now; }
     private final SparseArray<Finger> fingers = new SparseArray<>();
     private final RectF pad = new RectF(), scroll = new RectF(), top = new RectF(), tmp = new RectF();
     private float sx, sy, sr, kx, ky, d, wheel, side, mx, my, cpuShown, ramShown;
@@ -56,40 +81,93 @@ class RemoteView extends View {
     private final Path path = new Path();
     private int insL, insT, insR, insB;
 
-    RemoteView(Context c) { super(c); d = getResources().getDisplayMetrics().density; setFocusable(true); setFocusableInTouchMode(true); setBackgroundColor(0xFF000000 | BG); setContentDescription("Пульт компьютера"); frame(Outbox.frame(c)); }
-    private void frame(boolean f) { frame = f; frameBtn.text = f ? "Убрать рамку" : "Вернуть рамку"; if (f != Outbox.frame(getContext())) Outbox.frame(getContext(), f); }
+    RemoteView(Context c) { super(c); d = getResources().getDisplayMetrics().density; setFocusable(true); setFocusableInTouchMode(true); setBackground(Look.haze()); setContentDescription("Пульт компьютера"); }
     void insets(int l, int t, int r, int b) { insL = l; insT = t; insR = r; insB = b; place(); }
     @Override protected void onSizeChanged(int w, int h, int ow, int oh) { d = getResources().getDisplayMetrics().density; place(); }
 
-    private void place() {
+    void place() {
         float g = 12 * d, l = insL + g, t = insT + g / 2, r = getWidth() - insR - g, b = getHeight() - insB - g;
         if (r - l < 50 || b - t < 50) return;
-        top.set(l, t, r, t + 40 * d);
-        frameBtn.r.set(r - 196 * d, t + 3 * d, r - 76 * d, t + 35 * d);
+        top.set(l, t, r, t + 44 * d);
+        back.r.set(l, t, l + 40 * d, t + 38 * d); plain.r.set(r - 292 * d, t, r - 166 * d, t + 38 * d); sections.r.set(r - 158 * d, t, r - 74 * d, t + 38 * d);
         t = top.bottom + g;
         float w = r - l, h = b - t, mh = Math.max(48 * d, Math.min(76 * d, h * .16f)), sw = 46 * d;
+        if (game) { game(l, t, r, b, g); invalidate(); return; }
         if (w > h) {
-            float a = Math.min(w * .32f, h * 1.05f), c = Math.min(w * .32f, 420 * d);
+            float a = Math.min(w * .32f, h * 1.05f), c = keys.isEmpty() ? 0 : Math.min(w * .32f, 420 * d);
             sr = Math.min(a, h) / 2 - 12 * d; sx = l + a / 2; sy = t + h / 2;
+            tune.r.set(l, t, l + 80 * d, t + 36 * d);
             mid(l + a + g, t, r - c - g, b, mh, sw, g);
-            grid(r - c, t, r, b, 3, g * .7f);
+            grid(keys, r - c, t, r, b, rows(keys, 3).size() > 6 ? 4 : 3, g * .7f); // набок строки высокие, а ширины на длинные слова не хватает
         } else {
-            float gh = Math.min(h * .27f, 5 * 58 * d), sh = Math.min(w * .82f, h * .36f);
+            float gh = Math.min(h * .36f, rows(keys, 4).size() * Math.min(h * .0675f, 72 * d)), sh = Math.min(w * .82f, h * .36f);
             mid(l, t, r, b - gh - sh - 2 * g, mh, sw, g);
-            grid(l, b - gh - sh - g, r, b - sh - g, 5, g * .6f);
+            grid(keys, l, b - gh - sh - g, r, b - sh - g, 4, g * .6f);
             sr = sh / 2 - 8 * d; sx = (l + r) / 2; sy = b - sh / 2;
+            tune.r.set(r - 80 * d, b - sh, r, b - sh + 36 * d);
         }
         invalidate();
+    }
+    private void game(float l, float t, float r, float b, float g) {
+        float w = r - l, sh = Math.min(48 * d, (b - t) * .18f), bw = Math.min(150 * d, (w - 3 * g) / 4);
+        lt.r.set(l, t, l + bw, t + sh); lb.r.set(l + bw + g, t, l + 2 * bw + g, t + sh);
+        rt.r.set(r - bw, t, r, t + sh); rb.r.set(r - 2 * bw - g, t, r - bw - g, t + sh);
+        t += sh + g;
+        float h = b - t;
+        if (w > h) {
+            float u = w / 100, y = t + h / 2;
+            wx = l + 12.5f * u; wy = y; wr = Math.min(12 * u, h / 2);
+            cx = l + 34 * u; cy = b - Math.min(8.5f * u, h / 2); cr = Math.min(8.5f * u, h / 2);
+            sr = Math.min(9.5f * u, h / 2); sx = l + 66 * u; sy = b - sr;
+            face(l + 87.5f * u, y, Math.min(12 * u, h / 2));
+            grid(menu, l + 43.5f * u, t, l + 55.5f * u, b, 2, g * .6f);
+        } else {
+            float m = Math.min(60 * d, h * .12f), hh = h - 2 * m - g, q = Math.min(w / 4, hh / 4) - g / 2;
+            wx = l + w / 4; wy = t + hh / 4; wr = q; face(l + w * .75f, wy, q);
+            cx = wx; cy = t + hh * .75f; cr = q; sx = l + w * .75f; sy = cy; sr = q;
+            grid(menu, l, b - 2 * m, r, b, 3, g * .6f);
+        }
+        if (swap) { float x = wx, y = wy, k = wr; wx = sx; wy = sy; wr = sr; sx = x; sy = y; sr = k; }
+        if (android.os.Build.VERSION.SDK_INT >= 29) // стик у края экрана не должен вызывать жест «Назад»
+            setSystemGestureExclusionRects(java.util.Arrays.asList(new android.graphics.Rect(0, 0, (int) (40 * d), getHeight()), new android.graphics.Rect(getWidth() - (int) (40 * d), 0, getWidth(), getHeight())));
+    }
+    private void face(float x, float y, float r) {
+        float k = r * .37f, o = r - k;
+        ba.r.set(x - k, y + o - k, x + k, y + o + k); by.r.set(x - k, y - o - k, x + k, y - o + k);
+        bx.r.set(x - o - k, y - k, x - o + k, y + k); bb.r.set(x + o - k, y - k, x + o + k, y + k);
     }
     private void mid(float l, float t, float r, float b, float mh, float sw, float g) {
         pad.set(l, t, r - sw - g * .7f, b - mh - g); scroll.set(r - sw, t, r, b - mh - g);
         float w = r - l - 2 * g * .7f, x = l; float[] part = {.4f, .2f, .4f};
         for (int i = 0; i < 3; i++) { mouse[i].r.set(x, b - mh, x + w * part[i], b); x += w * part[i] + g * .7f; }
     }
-    private void grid(float l, float t, float r, float b, int cols, float g) {
-        int rows = (keys.size() + cols - 1) / cols;
-        float w = (r - l - g * (cols - 1)) / cols, h = (b - t - g * (rows - 1)) / rows;
-        for (int i = 0; i < keys.size(); i++) { float x = l + i % cols * (w + g), y = t + i / cols * (h + g); keys.get(i).r.set(x, y, x + w, y + h); }
+    /** Раскладывает кнопки по строкам. Закреплённые стоят справа в своей строке, неполная строка растягивается. */
+    private static List<List<Btn>> rows(List<Btn> keys, int cols) {
+        List<List<Btn>> rows = new ArrayList<>();
+        List<Btn> rest = new ArrayList<>(), right = new ArrayList<>();
+        for (Btn k : keys) { k.r.setEmpty(); (k.row < 0 ? rest : right).add(k); }
+        while (!rest.isEmpty() || !right.isEmpty()) {
+            List<Btn> row = new ArrayList<>(), end = new ArrayList<>();
+            int room = cols * 2;
+            for (Btn k : right) if (k.row <= rows.size()) { end.add(k); room -= k.span; }
+            while (!rest.isEmpty() && rest.get(0).span <= room) { Btn k = rest.remove(0); row.add(k); room -= k.span; }
+            right.removeAll(end); row.addAll(end);
+            if (row.isEmpty()) { for (Btn k : right) k.row = rows.size(); continue; } // выше ничего не осталось
+            rows.add(row);
+        }
+        return rows;
+    }
+    private static void grid(List<Btn> keys, float l, float t, float r, float b, int cols, float g) {
+        List<List<Btn>> rows = rows(keys, cols);
+        if (rows.isEmpty()) return;
+        float h = (b - t - g * (rows.size() - 1)) / rows.size(), y = t;
+        for (List<Btn> row : rows) {
+            int sum = 0;
+            for (Btn k : row) sum += k.span;
+            float half = (r - l + g) / sum, x = l;
+            for (Btn k : row) { k.r.set(x, y, x + k.span * half - g, y + h); x += k.span * half; }
+            y += h + g;
+        }
     }
 
     // ---- Касания ----
@@ -105,27 +183,35 @@ class RemoteView extends View {
         return true;
     }
     /** Отпустить всё, например при сворачивании окна. */
-    void release() { while (fingers.size() > 0) up(fingers.keyAt(0), true); }
+    void release() { while (fingers.size() > 0) up(fingers.keyAt(0), true); if (run.lock) run(); }
 
     private void down(int id, float x, float y) {
         Finger f = new Finger();
         f.x = f.x0 = x; f.y = f.y0 = y; f.t = SystemClock.uptimeMillis();
-        for (Btn b : mouse) if (b.r.contains(x, y)) f.b = b;
-        for (Btn b : keys) if (b.r.contains(x, y)) f.b = b;
-        if (frameBtn.r.contains(x, y)) f.b = frameBtn;
+        if (game) {
+            for (Btn b : menu) if (b.r.contains(x, y)) f.b = b;
+            for (Btn b : shoulders) if (b.r.contains(x, y)) f.b = b;
+            for (Btn b : face) if (Math.hypot(x - b.r.centerX(), y - b.r.centerY()) < b.r.width() * .6f) f.b = b;
+        } else {
+            for (Btn b : mouse) if (b.r.contains(x, y)) f.b = b;
+            for (Btn b : keys) if (b.r.contains(x, y)) f.b = b;
+        }
+        if (back.r.contains(x, y)) f.b = back; else if (sections.r.contains(x, y)) f.b = sections; else if (game && plain.r.contains(x, y)) f.b = plain; else if (!game && tune.r.contains(x, y)) f.b = tune;
         if (f.b != null) { f.role = BUTTON; f.b.on = true; tick(); if (f.b.down != null) f.b.down.run(); }
-        else if (pad.contains(x, y)) {
+        else if (game && Math.hypot(x - wx, y - wy) < wr * 1.1 && !has(WALK)) { f.role = WALK; walk(f); }
+        else if (game && Math.hypot(x - cx, y - cy) < cr * 1.1 && !has(CROSS)) { f.role = CROSS; cross(side(x - cx, y - cy, cr * .2f)); }
+        else if (!game && pad.contains(x, y)) {
             f.role = PAD;
             if (padCount++ == 0) { padMax = 0; padDown = f.t; padMoved = false; armed = f.t - lastTap < 260; mx = my = 0; }
             padMax = Math.max(padMax, padCount);
         }
-        else if (scroll.contains(x, y)) f.role = SCROLL;
+        else if (!game && scroll.contains(x, y)) f.role = SCROLL;
         else if (top.contains(x, y)) f.role = TOP;
         else if (Math.hypot(x - sx, y - sy) < sr * 1.05 && !has(STICK)) { f.role = STICK; stick(f); removeCallbacks(repeat); post(repeat); }
         fingers.put(id, f);
     }
     private boolean has(int role) { for (int i = 0; i < fingers.size(); i++) if (fingers.valueAt(i).role == role) return true; return false; }
-    private void tick() { performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP); }
+    private void tick() { if (buzz) performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP); }
 
     private void move(MotionEvent e) {
         float dx = 0, dy = 0;
@@ -135,6 +221,8 @@ class RemoteView extends View {
             float x = e.getX(i), y = e.getY(i), ax = x - f.x, ay = y - f.y;
             f.x = x; f.y = y; f.far = (float) Math.max(f.far, Math.hypot(x - f.x0, y - f.y0));
             if (f.role == STICK) stick(f);
+            else if (f.role == WALK) walk(f);
+            else if (f.role == CROSS) cross(side(x - cx, y - cy, cr * .2f));
             else if (f.role == SCROLL) wheel(0, ay * 1.6f);
             else if (f.role == PAD) { dx += ax; dy += ay; if (f.far > 8 * d) padMoved = true; }
         }
@@ -142,7 +230,7 @@ class RemoteView extends View {
         if (padCount > 1) { if (padMoved) wheel(dx / padCount, dy / padCount); return; }
         if (padMax > 1) return; // второй палец уже убрали: курсор не дёргаем
         if (armed && padMoved && !drag) { drag = true; remote.button(Remote.LEFT, true); tick(); } // касание и сразу ведение = перетаскивание
-        float v = (float) Math.hypot(dx, dy) / d, k = speed * 1.15f / d * (1 + Math.min(2.2f, v * .07f));
+        float v = (float) Math.hypot(dx, dy) / d, k = speed * 2 / d * (1 + Math.min(2.5f, v * .09f));
         mx += dx * k; my += dy * k;
         int ix = (int) mx, iy = (int) my; mx -= ix; my -= iy;
         remote.move(ix, iy);
@@ -161,7 +249,9 @@ class RemoteView extends View {
         boolean tap = !cancel && f.far < 8 * d && now - f.t < 260;
         switch (f.role) {
             case BUTTON: f.b.on = false; if (f.b.up != null && (!cancel || f.b.down != null)) f.b.up.run(); break;
-            case STICK: kx = ky = 0; removeCallbacks(repeat); remote.stick(0, 0); if (tap) { remote.click(Remote.LEFT); tick(); } break;
+            case STICK: kx = ky = 0; removeCallbacks(repeat); remote.stick(0, 0); if (tap && !game) { remote.click(Remote.LEFT); tick(); } break;
+            case WALK: nx = ny = 0; walk(0); break;
+            case CROSS: cross(0); break;
             case TOP: if (tap && openSetup != null) openSetup.run(); break;
             case PAD:
                 if (--padCount > 0) break;
@@ -173,16 +263,26 @@ class RemoteView extends View {
         }
     }
     private void stick(Finger f) {
-        float x = (f.x - f.x0) / (sr * .6f), y = (f.y - f.y0) / (sr * .6f), m = (float) Math.hypot(x, y);
-        if (m > 1) { x /= m; y /= m; }
+        // В пульте как «пупырышек» старых ноутбуков: опора там, куда поставили палец, ход короткий.
+        float go = game ? sr * .6f : Math.min(44 * d, sr * .6f), x = (f.x - f.x0) / go, y = (f.y - f.y0) / go, m = (float) Math.hypot(x, y);
+        if (m > 1) {
+            x /= m; y /= m;
+            if (!game) { f.x0 = f.x - x * go; f.y0 = f.y - y * go; } // опора едет за пальцем, поэтому разворот действует сразу
+        }
         kx = x; ky = y;
+    }
+    private void walk(Finger f) {
+        float x = (f.x - f.x0) / (wr * .5f), y = (f.y - f.y0) / (wr * .5f), m = (float) Math.hypot(x, y);
+        if (m > 1) { x /= m; y /= m; }
+        nx = x; ny = y;
+        walk(side(x, y, .35f));
     }
     // Компьютер останавливает курсор сам, если эти сообщения перестали приходить.
     private final Runnable repeat = new Runnable() {
         @Override public void run() {
             float m = (float) Math.hypot(kx, ky);
-            if (m < .07f) remote.stick(0, 0);
-            else { float v = m * m * 1700 * speed; remote.stick(Math.round(kx / m * v), Math.round(ky / m * v)); }
+            if (m <= dead) remote.stick(0, 0);
+            else { float q = Math.min(1, (m - dead) / (1 - dead)), v = (game ? q * q * 1800 : 130 * q + 1650 * (float) Math.pow(q, 2.4)) * joy; remote.stick(Math.round(kx / m * v), Math.round((flip ? -ky : ky) / m * v)); }
             postDelayed(this, 16);
         }
     };
@@ -231,8 +331,15 @@ class RemoteView extends View {
     private void fill(Canvas c, int rgb, float a) { p.setStyle(Paint.Style.FILL); p.setColor(color(rgb, a)); c.drawPath(path, p); }
     private void arc(float r, float from, float sweep) { path.reset(); tmp.set(sx - r, sy - r, sx + r, sy + r); path.addArc(tmp, from, sweep); }
     private void cut(RectF r, float k) {
-        path.reset(); path.moveTo(r.left + k, r.top); path.lineTo(r.right, r.top); path.lineTo(r.right, r.bottom - k); path.lineTo(r.right - k, r.bottom); path.lineTo(r.left, r.bottom); path.lineTo(r.left, r.top + k); path.close();
+        path.reset(); path.addRoundRect(r, k, k, Path.Direction.CW);
     }
+    /** Пятно без обводки: слои, каждый чуть меньше прежнего, поэтому край растворяется. */
+    private void soft(Canvas c, RectF r, float k, int rgb, float a) {
+        float s = Math.min(1.3f * d, Math.min(r.width(), r.height()) / 20);
+        p.setStyle(Paint.Style.FILL); p.setColor(color(rgb, Look.layer(a, 6)));
+        for (int i = 0; i < 6; i++) c.drawRoundRect(r.left + i * s, r.top + i * s, r.right - i * s, r.bottom - i * s, k, k, p);
+    }
+    private void disc(Canvas c, float x, float y, float r, int rgb, float a) { tmp.set(x - r, y - r, x + r, y + r); soft(c, tmp, r, rgb, a); }
     private float text(Canvas c, String s, float size, int rgb, float a, float x, float y, float max, int align) {
         tp.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL)); tp.setTextSize(size * d); tp.setColor(color(rgb, a));
         // Мелкие кнопки на телефоне: сначала уменьшаем шрифт, потом обрезаем.
@@ -244,24 +351,28 @@ class RemoteView extends View {
 
     @Override protected void onDraw(Canvas c) {
         float t = still ? 2 : SystemClock.uptimeMillis() % 3600000 / 1000f;
-        // сетка на фоне
-        line(CY, .045f, 1);
-        for (float x = getWidth() % (36 * d) / 2; x < getWidth(); x += 36 * d) c.drawLine(x, 0, x, getHeight(), p);
-        for (float y = getHeight() % (36 * d) / 2; y < getHeight(); y += 36 * d) c.drawLine(0, y, getWidth(), y, p);
-
-        float my = top.centerY(), l = top.left;
+        float my = back.r.centerY(), l = back.r.right + 10 * d;
+        nav(c, back, 24); nav(c, sections, 14);
+        if (game) { plain.lock = true; nav(c, plain, 14); } // всегда розовая: по ней сразу видно, как вернуться
         path.reset(); path.addCircle(l + 8 * d, my, 4 * d, Path.Direction.CW); fill(c, on ? CY : MG, 1); glow(c, on ? CY : MG, 1, 1);
-        float cw = text(c, String.format(Locale.ROOT, "%tR", new Date()), 22, CY, 1, top.right, my, 200 * d, 2);
-        button(c, frameBtn, 12);
-        float room = frameBtn.r.left - l - 36 * d;
+        text(c, String.format(Locale.ROOT, "%tR", new Date()), 22, CY, 1, top.right, my, 200 * d, 2);
+        float room = (game ? plain : sections).r.left - l - 32 * d;
         String head = on ? window.isEmpty() ? "На связи" : window : status + "  ·  нажмите, чтобы открыть «Связь»";
-        text(c, head, 15, on ? SOFT : 0xFFFFFF, 1, l + 24 * d, my, room, 0);
-        path.reset(); path.moveTo(l, top.bottom); path.lineTo(top.right, top.bottom); if (frame) glow(c, CY, .8f, .4f);
+        if (room > 40 * d) text(c, head, 15, on ? SOFT : 0xFFFFFF, 1, l + 24 * d, my, room, 0);
+        
 
+        if (game) {
+            stick(c, wx, wy, wr, nx, ny, "ХОДИТЬ"); stick(c, sx, sy, sr, kx, ky, "КАМЕРА"); cross(c);
+            for (Btn b : shoulders) button(c, b, 15);
+            for (Btn b : face) button(c, b, 20);
+            for (Btn b : menu) button(c, b, 13);
+            if (!still || fingers.size() > 0) postInvalidateOnAnimation();
+            return;
+        }
         reactor(c, t);
 
         // тачпад
-        cut(pad, 18 * d); fill(c, CY, frame ? .035f : .02f); if (frame) glow(c, drag ? MG : CY, 1.2f, padCount > 0 ? 1 : .55f);
+        soft(c, pad, 22 * d, drag ? MG : CY, padCount > 0 ? .13f : .08f); cut(pad, 22 * d);
         c.save(); c.clipPath(path);
         float px = pad.centerX(), py = pad.centerY(), pr = Math.min(pad.width(), pad.height()) * .3f;
         line(CY, .16f, 1); c.drawCircle(px, py, pr, p); c.drawCircle(px, py, pr * .55f, p);
@@ -276,7 +387,7 @@ class RemoteView extends View {
             text(c, "касание: щелчок   ·   два пальца: прокрутка, правая кнопка", 11, DIM, .85f, px, pad.bottom - 16 * d, pad.width() - 30 * d, 1);
 
         // полоса прокрутки
-        cut(scroll, 10 * d); fill(c, CY, .05f); boolean sc = has(SCROLL); if (frame) glow(c, sc ? MG : CY, 1.2f, sc ? 1 : .5f);
+        boolean sc = has(SCROLL); soft(c, scroll, 18 * d, sc ? MG : CY, sc ? .2f : .1f);
         float off = -(wheel % 30) / 30 * 14 * d;
         c.save(); c.clipRect(scroll);
         line(sc ? MG : CY, .5f, 1.5f);
@@ -284,15 +395,45 @@ class RemoteView extends View {
         c.restore();
 
         for (Btn b : mouse) button(c, b, 14);
-        for (Btn b : keys) button(c, b, 13);
+        for (Btn b : keys) button(c, b, b.span == 1 ? 20 : 13);
+        nav(c, tune, 13);
         if (!still || fingers.size() > 0) postInvalidateOnAnimation();
     }
+    private void stick(Canvas c, float x, float y, float r, float ax, float ay, String name) {
+        float m = (float) Math.hypot(ax, ay);
+        disc(c, x, y, r * .97f, CY, .1f);
+        line(CY, .25f, 1); c.drawCircle(x, y, r * .7f, p);
+        for (int i = 0; i < 4; i++) {
+            float ux = i == 1 ? 1 : i == 3 ? -1 : 0, uy = i == 0 ? -1 : i == 2 ? 1 : 0, k = r * .84f, s = r * .06f;
+            path.reset(); path.moveTo(x + ux * (k + s), y + uy * (k + s)); path.lineTo(x + ux * k - uy * s * 1.4f, y + uy * k + ux * s * 1.4f); path.lineTo(x + ux * k + uy * s * 1.4f, y + uy * k - ux * s * 1.4f); path.close();
+            fill(c, ax * ux + ay * uy > .38f ? MG : CY, .9f);
+        }
+        float px = x + ax * r * .38f, py = y + ay * r * .38f;
+        disc(c, px, py, r * .44f, Look.mix(BG, m > .05f ? MG : CY, .28f + .3f * m), .96f);
+        text(c, name, 11, SOFT, on ? 1 : .5f, px, py, r * .74f, 1);
+    }
+    private void cross(Canvas c) {
+        float a = cr * .33f, b = cr * .97f;
+        path.reset(); path.moveTo(cx - a, cy - b); path.lineTo(cx + a, cy - b); path.lineTo(cx + a, cy - a); path.lineTo(cx + b, cy - a); path.lineTo(cx + b, cy + a); path.lineTo(cx + a, cy + a);
+        path.lineTo(cx + a, cy + b); path.lineTo(cx - a, cy + b); path.lineTo(cx - a, cy + a); path.lineTo(cx - b, cy + a); path.lineTo(cx - b, cy - a); path.lineTo(cx - a, cy - a); path.close();
+        fill(c, CY, .1f); line(CY, .04f, 9); c.drawPath(path, p); line(CY, .05f, 4); c.drawPath(path, p);
+        for (int i = 0; i < 4; i++) {
+            float ux = i == 1 ? 1 : i == 3 ? -1 : 0, uy = i == 0 ? -1 : i == 2 ? 1 : 0, k = cr * .6f, s = cr * .13f; boolean h = (cross >> i & 1) != 0;
+            path.reset(); path.moveTo(cx + ux * (k + s), cy + uy * (k + s)); path.lineTo(cx + ux * k - uy * s, cy + uy * k + ux * s); path.lineTo(cx + ux * k + uy * s, cy + uy * k - ux * s); path.close();
+            fill(c, h ? MG : SOFT, on ? 1 : .5f); if (h) glow(c, MG, 2, 1);
+        }
+    }
+    /** «Назад» и «Меню» работают и без связи с компьютером, поэтому не бледнеют. */
+    private void nav(Canvas c, Btn b, float size) { boolean was = on; on = true; button(c, b, size); on = was; }
     private void button(Canvas c, Btn b, float size) {
-        b.heat += ((b.on ? 1 : 0) - b.heat) * (still ? 1 : .35f);
-        if (Math.abs(b.heat - (b.on ? 1 : 0)) > .02f) postInvalidateOnAnimation();
+        boolean lit = b.on || b.lock;
+        b.heat += ((lit ? 1 : 0) - b.heat) * (still ? 1 : .35f);
+        if (Math.abs(b.heat - (lit ? 1 : 0)) > .02f) postInvalidateOnAnimation();
         int rgb = b.heat > .4f ? MG : CY;
-        cut(b.r, Math.min(11 * d, b.r.height() * .3f)); fill(c, BG, .8f); fill(c, rgb, .06f + b.heat * .3f); if (frame) glow(c, rgb, 1, .35f + b.heat * .65f);
-        text(c, b.text, size, b.heat > .4f ? 0xFFFFFF : SOFT, on ? 1 : .5f, b.r.centerX(), b.r.centerY(), b.r.width() - 10 * d, 1);
+        soft(c, b.r, b.round ? b.r.height() / 2 : Math.min(18 * d, b.r.height() / 2), Look.mix(0x141E33, rgb, .1f + b.heat * .4f), .9f);
+        int ink = b.heat > .4f ? 0xFFFFFF : SOFT; float a = on ? 1 : .5f, x = b.r.centerX(), y = b.r.centerY(), w = b.r.width() - 10 * d;
+        if (b.hint == null) text(c, b.text, size, ink, a, x, y, w, 1);
+        else { text(c, b.text, size, ink, a, x, y - 7 * d, w, 1); text(c, b.hint, 11, ink, a, x, y + size * .5f * d + 3 * d, w, 1); }
     }
     /** Джойстик. Внешние дуги: слева загрузка процессора, справа память компьютера. */
     private void reactor(Canvas c, float t) {
@@ -314,11 +455,11 @@ class RemoteView extends View {
             float a = i * 36 + t * 7;
             path.reset(); tmp.set(sx - r * .68f, sy - r * .68f, sx + r * .68f, sy + r * .68f); path.arcTo(tmp, a, 25, true);
             tmp.set(sx - r * .54f, sy - r * .54f, sx + r * .54f, sy + r * .54f); path.arcTo(tmp, a + 25, -25); path.close();
-            fill(c, CY, .1f + .3f * m); line(CY, .5f, 1); c.drawPath(path, p);
+            fill(c, CY, .16f + .3f * m);
         }
         float x = sx + kx * r * .42f, y = sy + ky * r * .42f, kr = r * .3f;
         if (m > .05f) { path.reset(); path.moveTo(sx, sy); path.lineTo(x, y); glow(c, MG, 2, 1); }
-        path.reset(); path.addCircle(x, y, kr, Path.Direction.CW); fill(c, BG, .95f); fill(c, m > .05f ? MG : CY, .2f + .25f * m); glow(c, m > .05f ? MG : CY, 2, 1);
+        disc(c, x, y, kr * 1.05f, Look.mix(BG, m > .05f ? MG : CY, .3f + .3f * m), .96f);
         path.reset();
         for (int i = 0; i < 3; i++) { double a = -Math.PI / 2 + i * Math.PI * 2 / 3 + Math.PI; float ax = x + (float) Math.cos(a) * kr * .55f, ay = y + (float) Math.sin(a) * kr * .55f; if (i == 0) path.moveTo(ax, ay); else path.lineTo(ax, ay); }
         path.close(); glow(c, 0xFFFFFF, 1.6f, .6f);

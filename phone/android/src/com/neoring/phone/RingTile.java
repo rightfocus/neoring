@@ -11,7 +11,9 @@ public class RingTile extends TileService {
     @Override public void onStartListening() {
         Tile t = getQsTile();
         if (t == null) return;
-        t.setState(Tile.STATE_INACTIVE); // кнопка, а не переключатель
+        boolean rec = RecordService.state == RecordService.RECORDING;
+        t.setState(rec ? Tile.STATE_ACTIVE : Tile.STATE_INACTIVE);
+        t.setLabel(rec ? "Идёт запись" : "NeoRing");
         t.updateTile();
     }
     @SuppressWarnings("deprecation")

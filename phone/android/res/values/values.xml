@@ -5,6 +5,16 @@
         <item name="android:windowBackground">#090D18</item>
         <item name="android:statusBarColor">#090D18</item>
         <item name="android:navigationBarColor">#090D18</item>
+        <item name="android:alertDialogTheme">@style/Ask</item>
+    </style>
+    <style name="Ask" parent="android:Theme.Material.Dialog.Alert">
+        <item name="android:colorAccent">#22E6FF</item>
+        <item name="android:windowBackground">@drawable/dialog</item>
+        <item name="android:buttonBarButtonStyle">@style/AskButton</item>
+    </style>
+    <style name="AskButton" parent="android:Widget.Material.Button.Borderless.Colored">
+        <item name="android:textAllCaps">false</item>
+        <item name="android:textSize">15sp</item>
     </style>
     <style name="Overlay" parent="Neo">
         <item name="android:windowIsTranslucent">true</item>

@@ -7,9 +7,9 @@ public class SendJob extends JobService {
     @Override public boolean onStartJob(JobParameters p) {
         new Thread(() -> {
             Outbox.flush(this);
-            jobFinished(p, Outbox.waiting(this).length > 0 && !Outbox.code(this).isEmpty());
+            jobFinished(p, p.getJobId() == 1 && Outbox.pending(this) && !Outbox.code(this).isEmpty());
         }).start();
         return true;
     }
-    @Override public boolean onStopJob(JobParameters p) { return true; }
+    @Override public boolean onStopJob(JobParameters p) { return p.getJobId() == 1; }
 }

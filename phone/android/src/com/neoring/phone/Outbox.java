@@ -26,9 +26,6 @@ final class Outbox {
     private static String protoCode;
 
     static SharedPreferences prefs(Context c) { return c.getSharedPreferences("link", Context.MODE_PRIVATE); }
-    /** Показывать ли неоновые рамки: общая настройка кольца и пульта. */
-    static boolean frame(Context c) { return prefs(c).getBoolean("frame", true); }
-    static void frame(Context c, boolean on) { prefs(c).edit().putBoolean("frame", on).apply(); }
     static String code(Context c) { return prefs(c).getString("code", ""); }
     static File dir(Context c) { File d = new File(c.getFilesDir(), "outbox"); d.mkdirs(); return d; }
     static File[] waiting(Context c) {
@@ -55,6 +52,12 @@ final class Outbox {
                     if (n.endsWith(".m4a")) proto.upload(pc, id, n.substring(33), data); else proto.add(pc, id, n.substring(33), data);
                     if (!f.delete()) throw new IOException("Не удалось убрать отправленную запись");
                 }
+                for (File f : areaWaiting(c, null)) {
+                    String[] n = f.getName().split("_", 3);
+                    if (proto.spaces(pc, areaPut(n[1], n[2], Files.readAllBytes(f.toPath())))[0] != 3) throw new Proto.Refused("Компьютеру нужна новая версия NeoRingLink");
+                    if (!f.delete()) throw new IOException("Не удалось убрать отправленный файл");
+                }
+                if (Money.waiting(c)) Money.sync(c, proto, pc);
                 return null;
             } catch (Proto.BadCode e) {
                 return "Код не подошёл, проверьте его в разделе «Связь»";
@@ -127,7 +130,22 @@ final class Outbox {
         if (r == null && !first && !wan.isEmpty()) r = internet(p, wan, wifi, bad);
         if (r == null && bad[0] != null) throw bad[0];
         if (r != null && proto.wan != null && !proto.wan.equals(wan)) p.edit().putString("wan", proto.wan).apply();
+        if (r != null) Devices.met(c, code, proto.name);
         return r;
+    }
+    /** Переключает на другой компьютер. Ждёт конца текущего обмена, поэтому не из главного потока. */
+    static void use(Context c, Devices.Pc d) { synchronized (LOCK) { farUntil = 0; Devices.use(c, d); } }
+    static void forget(Context c, String code) { synchronized (LOCK) { Devices.remove(c, code); } }
+    /** Отвечает ли компьютер, который сейчас не выбран. Ничего не меняет. */
+    static boolean online(Context c, Devices.Pc d) throws GeneralSecurityException {
+        Wifi.use(c);
+        Proto p = new Proto(d.code);
+        for (String a : new String[]{d.last, d.address, d.wan}) {
+            if (a.isEmpty()) continue;
+            try { p.ping(address(a)); return true; } catch (IOException ignored) { }
+        }
+        try { InetAddress f = p.find(broadcasts()); if (f != null) { p.ping(new InetSocketAddress(f, Proto.PORT)); return true; } } catch (IOException ignored) { }
+        return false;
     }
     private static InetSocketAddress internet(SharedPreferences p, String wan, long wifi, Proto.BadCode[] bad) throws GeneralSecurityException {
         try {
@@ -172,10 +190,48 @@ final class Outbox {
         return l;
     }
 
+    static boolean pending(Context c) { return waiting(c).length > 0 || Money.waiting(c) || areaWaiting(c, null).length > 0; }
+
+    // ---- Файлы для рабочих областей: <компьютер>_<область>_<имя> ----
+    private static File areaDir(Context c) { File d = new File(c.getFilesDir(), "area"); d.mkdirs(); return d; }
+    private static String key(Context c) { return Integer.toHexString(code(c).hashCode()); }
+    static File[] areaWaiting(Context c, String area) {
+        String from = key(c) + "_" + (area == null ? "" : area + "_");
+        File[] f = areaDir(c).listFiles((d, n) -> n.startsWith(from) && !n.endsWith(".tmp"));
+        if (f == null) return new File[0];
+        Arrays.sort(f);
+        return f;
+    }
+    static String clean(String name) {
+        String s = name.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", " ").trim();
+        int dot = s.lastIndexOf('.');
+        String e = dot > 0 && s.length() - dot <= 8 ? s.substring(dot).trim() : "", b = e.isEmpty() ? s : s.substring(0, dot);
+        if (b.length() > 50) b = b.substring(0, 50);
+        b = b.replaceAll("[. ]+$", "").trim();
+        return (b.isEmpty() ? "Файл" : b.matches("(?i)(con|prn|aux|nul|com\\d|lpt\\d)") ? "_" + b : b) + e;
+    }
+    /** Ставит файл в очередь области. Отправит flush. */
+    static void area(Context c, String area, String name, byte[] data) throws IOException {
+        String s = clean(name), from = key(c) + "_" + area + "_";
+        int dot = s.lastIndexOf('.');
+        File to = new File(areaDir(c), from + s);
+        for (int i = 2; to.exists(); i++) to = new File(areaDir(c), from + (dot > 0 ? s.substring(0, dot) + " (" + i + ")" + s.substring(dot) : s + " (" + i + ")"));
+        File tmp = new File(areaDir(c), java.util.UUID.randomUUID() + ".tmp");
+        try { Files.write(tmp.toPath(), data); if (!tmp.renameTo(to)) throw new IOException("Не удалось сохранить на телефоне"); } finally { tmp.delete(); }
+        retryLater(c);
+    }
+    private static byte[] areaPut(String id, String name, byte[] data) {
+        byte[] i = id.getBytes(java.nio.charset.StandardCharsets.UTF_8), n = name.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        return java.nio.ByteBuffer.allocate(26 + i.length + n.length + data.length).put((byte) 7).put(new byte[17]).putShort((short) i.length).put(i).putShort((short) 0).putShort((short) n.length).put(n).putShort((short) 0).put(data).array();
+    }
     /** Повторять отправку в фоне, пока очередь не опустеет. */
     static void retryLater(Context c) {
-        if (waiting(c).length == 0) return;
-        c.getSystemService(JobScheduler.class).schedule(new JobInfo.Builder(1, new ComponentName(c, SendJob.class))
+        if (!pending(c)) return;
+        JobScheduler jobs = c.getSystemService(JobScheduler.class);
+        // Срочная попытка: наш поток система может заморозить, как только закроется окно.
+        if (android.os.Build.VERSION.SDK_INT >= 31)
+            jobs.schedule(new JobInfo.Builder(2, new ComponentName(c, SendJob.class)).setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setExpedited(true).build());
+        jobs.schedule(new JobInfo.Builder(1, new ComponentName(c, SendJob.class))
                 .setRequiredNetworkType(prefs(c).getString("wan", "").isEmpty() ? JobInfo.NETWORK_TYPE_UNMETERED : JobInfo.NETWORK_TYPE_ANY).setPersisted(true)
                 .setBackoffCriteria(60_000, JobInfo.BACKOFF_POLICY_LINEAR).build());
     }
