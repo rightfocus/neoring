@@ -20,3 +20,6 @@ play-key/
 NeoRingLink.key
 NeoRingLink.received
 NeoRingLink.nomouse
+
+# Сборка в облаке
+/out/
