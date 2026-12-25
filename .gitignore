@@ -5,7 +5,23 @@
 # Личные данные пользователя: настройки, заметки, рабочие области
 NeoRing.ini
 Workspaces.txt
+Server.txt
 Notes/
+Chats/
+Code/
+Browser/
+Templates.json
+Reminders.json
+cursor.json
+cursor-cloud.json
+cursor.key
+Questions.json
+Questions/
+Money.json
+Areas.json
+Servers.json
+ServerSessions/
+backup-*/
 *.tmp
 
 # Телефонная версия: сборка, код сопряжения и список принятых записей

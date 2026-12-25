@@ -27,12 +27,14 @@ phone() (
 
 # Программа для Windows: папка с исходниками, имя файла.
 windows() {
-    local dir="$1" name="$2" net="$tools/net48/build/.NETFramework/v4.8" csc refs=(/r:mscorlib.dll) src=() x
+    local dir="$1" name="$2" net="$tools/net48/build/.NETFramework/v4.8" csc refs=(/r:mscorlib.dll) src=() res=() x
     csc="$(ls "$tools"/dotnet/sdk/*/Roslyn/bincore/csc.dll | tail -1)"
     for x in $(grep -v '^ *#' "$dir/build.ps1" | grep -oE '/r:[^" ]+\.dll'); do x="${x#/r:}"; refs+=("/r:${x##*\\}"); done
     for x in $(grep -v '^ *#' "$dir/build.ps1" | grep -oE '[A-Za-z]+\.cs"'); do src+=("$dir/${x%\"}"); done
+    # Библиотеки, которые программа носит в себе: /resource:$src\lib\файл.dll,имя
+    while IFS= read -r x; do [ -z "$x" ] || res+=("/resource:$dir/${x//\\//}"); done < <(grep -v '^ *#' "$dir/build.ps1" | grep -oE '/resource:\$src\\[^" ]+' | sed 's/^.resource:[$]src.//')
     [ ${#src[@]} -gt 0 ] && [ ${#refs[@]} -gt 5 ] || { echo "Не удалось прочитать $dir/build.ps1" >&2; return 1; }
-    DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 DOTNET_CLI_TELEMETRY_OPTOUT=1 "$tools/dotnet/dotnet" "$csc" /nologo /noconfig /nostdlib /langversion:5 /target:winexe /optimize+ /codepage:65001 "/lib:$net" "${refs[@]}" \
+    DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 DOTNET_CLI_TELEMETRY_OPTOUT=1 "$tools/dotnet/dotnet" "$csc" /nologo /noconfig /nostdlib /langversion:5 /target:winexe /optimize+ /codepage:65001 "/lib:$net,$dir/lib" "${refs[@]}" "${res[@]}" \
         "/win32icon:$dir/NeoRing.ico" "/win32manifest:$dir/app.manifest" "/out:out/$name" "${src[@]}"
     echo "OK: out/$name"
 }
