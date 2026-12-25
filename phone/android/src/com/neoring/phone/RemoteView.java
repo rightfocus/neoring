@@ -28,7 +28,7 @@ import java.util.Locale;
 class RemoteView extends View {
     private static final int CY = 0x22E6FF, MG = 0xFF3DA8, BG = 0x090D18, SOFT = 0xD8F6FF, DIM = 0x8FB4C8;
     static class Btn {
-        String text; final Runnable down; Runnable up; final RectF r = new RectF(); boolean on, lock, round; float heat; String hint; int span = 2; // ширина: 2 обычная, 1 половина, 4 двойная
+        String text; final Runnable down; Runnable up; final RectF r = new RectF(); boolean on, lock, round; float heat; String hint; int span = 2, row = -1; // ширина: 2 обычная, 1 половина, 4 двойная; row: всегда справа в этой строке
         Btn(String t, Runnable d, Runnable u) { text = t; down = d; up = u; }
     }
     /** Чем занят палец. */
@@ -94,13 +94,13 @@ class RemoteView extends View {
         float w = r - l, h = b - t, mh = Math.max(48 * d, Math.min(76 * d, h * .16f)), sw = 46 * d;
         if (game) { game(l, t, r, b, g); invalidate(); return; }
         if (w > h) {
-            float a = Math.min(w * .32f, h * 1.05f), c = Math.min(w * .32f, 420 * d);
+            float a = Math.min(w * .32f, h * 1.05f), c = keys.isEmpty() ? 0 : Math.min(w * .32f, 420 * d);
             sr = Math.min(a, h) / 2 - 12 * d; sx = l + a / 2; sy = t + h / 2;
             tune.r.set(l, t, l + 80 * d, t + 36 * d);
             mid(l + a + g, t, r - c - g, b, mh, sw, g);
-            grid(keys, r - c, t, r, b, 4, g * .7f);
+            grid(keys, r - c, t, r, b, rows(keys, 3).size() > 6 ? 4 : 3, g * .7f); // набок строки высокие, а ширины на длинные слова не хватает
         } else {
-            float gh = Math.min(h * .27f, 5 * 58 * d), sh = Math.min(w * .82f, h * .36f);
+            float gh = Math.min(h * .36f, rows(keys, 4).size() * Math.min(h * .0675f, 72 * d)), sh = Math.min(w * .82f, h * .36f);
             mid(l, t, r, b - gh - sh - 2 * g, mh, sw, g);
             grid(keys, l, b - gh - sh - g, r, b - sh - g, 4, g * .6f);
             sr = sh / 2 - 8 * d; sx = (l + r) / 2; sy = b - sh / 2;
@@ -141,15 +141,32 @@ class RemoteView extends View {
         float w = r - l - 2 * g * .7f, x = l; float[] part = {.4f, .2f, .4f};
         for (int i = 0; i < 3; i++) { mouse[i].r.set(x, b - mh, x + w * part[i], b); x += w * part[i] + g * .7f; }
     }
+    /** Раскладывает кнопки по строкам. Закреплённые стоят справа в своей строке, неполная строка растягивается. */
+    private static List<List<Btn>> rows(List<Btn> keys, int cols) {
+        List<List<Btn>> rows = new ArrayList<>();
+        List<Btn> rest = new ArrayList<>(), right = new ArrayList<>();
+        for (Btn k : keys) { k.r.setEmpty(); (k.row < 0 ? rest : right).add(k); }
+        while (!rest.isEmpty() || !right.isEmpty()) {
+            List<Btn> row = new ArrayList<>(), end = new ArrayList<>();
+            int room = cols * 2;
+            for (Btn k : right) if (k.row <= rows.size()) { end.add(k); room -= k.span; }
+            while (!rest.isEmpty() && rest.get(0).span <= room) { Btn k = rest.remove(0); row.add(k); room -= k.span; }
+            right.removeAll(end); row.addAll(end);
+            if (row.isEmpty()) { for (Btn k : right) k.row = rows.size(); continue; } // выше ничего не осталось
+            rows.add(row);
+        }
+        return rows;
+    }
     private static void grid(List<Btn> keys, float l, float t, float r, float b, int cols, float g) {
-        int sum = 0;
-        for (Btn k : keys) sum += k.span;
-        int rows = (sum + cols * 2 - 1) / (cols * 2), at = 0;
-        float w = (r - l - g * (cols - 1)) / cols, half = (w + g) / 2, h = (b - t - g * (rows - 1)) / rows;
-        for (Btn k : keys) {
-            float x = l + at % (cols * 2) * half, y = t + at / (cols * 2) * (h + g);
-            at += k.span;
-            k.r.set(x, y, at == sum ? r : x + k.span * half - g, y + h); // последняя занимает остаток строки
+        List<List<Btn>> rows = rows(keys, cols);
+        if (rows.isEmpty()) return;
+        float h = (b - t - g * (rows.size() - 1)) / rows.size(), y = t;
+        for (List<Btn> row : rows) {
+            int sum = 0;
+            for (Btn k : row) sum += k.span;
+            float half = (r - l + g) / sum, x = l;
+            for (Btn k : row) { k.r.set(x, y, x + k.span * half - g, y + h); x += k.span * half; }
+            y += h + g;
         }
     }
 

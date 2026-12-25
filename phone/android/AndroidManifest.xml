@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.neoring.phone" android:versionCode="19" android:versionName="1.15">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.neoring.phone" android:versionCode="20" android:versionName="1.16">
     <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="36"/>
     <uses-permission android:name="android.permission.RECORD_AUDIO"/>
     <uses-permission android:name="android.permission.CAMERA"/>

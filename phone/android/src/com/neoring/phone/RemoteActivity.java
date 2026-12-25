@@ -29,12 +29,6 @@ public class RemoteActivity extends Screen implements Remote.Listener {
         view.speed = Outbox.prefs(this).getFloat("speed", 1);
         view.openSetup = () -> startActivity(new Intent(this, SetupActivity.class).putExtra("devices", true));
         view.back.up = this::back; view.sections.up = this::menu;
-        key("Esc", 0x1B);
-        key("Все окна", 0x5B, 0x09); key("Стол", 0x5B, 0x44);
-        key("Копия", 0x11, 0x43); key("Вставить", 0x11, 0x56); key("Отменить", 0x11, 0x5A);
-        key("Enter", 0x0D); key("Стр. назад", 0xA6); key("Пауза", 0xB3);
-        key("−", 0xAE); key("+", 0xAF);
-        for (RemoteView.Btn k : view.keys.subList(view.keys.size() - 2, view.keys.size())) { k.span = 1; k.hint = "звук"; }
         RemoteView.Btn[] s = new RemoteView.Btn[1];
         s[0] = new RemoteView.Btn("Чувствительность мыши", null, () -> {
             int i = 0;
@@ -45,10 +39,20 @@ public class RemoteActivity extends Screen implements Remote.Listener {
         });
         s[0].hint = speedName(); s[0].span = 4;
         RemoteView.Btn voice = new RemoteView.Btn("Голос", null, () -> startActivity(new Intent(this, RingActivity.class)));
-        view.keys.add(voice);
-        view.keys.add(new RemoteView.Btn("Клавиатура", null, this::keyboard));
-        view.keys.add(new RemoteView.Btn("Геймпад", null, () -> view.mode(true)));
-        view.keys.add(s[0]);
+        RemoteView.Btn enter = key(0x0D), quiet = key(0xAE), loud = key(0xAF);
+        enter.text = "Enter"; enter.row = 0;
+        quiet.text = "−"; loud.text = "+";
+        for (RemoteView.Btn k : new RemoteView.Btn[]{quiet, loud}) { k.span = 1; k.hint = "звук"; k.row = 1; }
+        // Порядок в списке и на экране. Третье значение: видна ли кнопка сразу.
+        offer("Esc", "esc", true, key(0x1B)); offer("Все окна", "windows", true, key(0x5B, 0x09)); offer("Вставить", "paste", true, key(0x11, 0x56)); offer("Enter", "enter", true, enter);
+        offer("Отменить", "undo", true, key(0x11, 0x5A)); offer("Пауза", "pause", true, key(0xB3)); offer("Голос", "voice", true, voice); offer("Звук − и +", "volume", true, quiet, loud);
+        offer("Клавиатура", "keyboard", true, new RemoteView.Btn("", null, this::keyboard)); offer("Геймпад", "gamepad", true, new RemoteView.Btn("", null, () -> view.mode(true)));
+        offer("Копия", "copy", false, key(0x11, 0x43)); offer("Вырезать", "cut", false, key(0x11, 0x58)); offer("Выделить всё", "all", false, key(0x11, 0x41)); offer("Сохранить", "save", false, key(0x11, 0x53));
+        offer("Стол", "desktop", false, key(0x5B, 0x44)); offer("Стр. назад", "back", false, key(0xA6)); offer("Стр. вперёд", "forward", false, key(0xA7)); offer("Обновить", "refresh", false, key(0x74));
+        offer("Tab", "tab", false, key(0x09)); offer("Пробел", "space", false, key(0x20)); offer("Delete", "delete", false, key(0x2E));
+        offer("Трек дальше", "next", false, key(0xB0)); offer("Без звука", "mute", false, key(0xAD)); offer("Снимок", "shot", false, key(0x5B, 0x10, 0x53));
+        offer("Чувствительность мыши", "speed", true, s[0]);
+        show();
         view.menu.add(voice);
         view.menu.add(new RemoteView.Btn("Настройки", null, this::tune));
         view.tune.up = this::tune;
@@ -83,14 +87,22 @@ public class RemoteActivity extends Screen implements Remote.Listener {
     private void tune() {
         LinearLayout l = new LinearLayout(this);
         l.setOrientation(LinearLayout.VERTICAL); l.setPadding(dp(20), dp(4), dp(20), dp(4));
+        AlertDialog[] me = new AlertDialog[1];
+        if (!view.game) {
+            android.widget.Button b = new android.widget.Button(this);
+            b.setText("Выбрать кнопки пульта"); b.setAllCaps(false); b.setTextSize(16); b.setTextColor(0xFFFFFFFF); b.setBackground(Look.soft(this, 0xFF111A2B, Look.CY)); b.setStateListAnimator(null); b.setMinHeight(dp(52));
+            b.setOnClickListener(v -> { me[0].dismiss(); choose(); });
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2); p.topMargin = dp(8);
+            l.addView(b, p);
+        }
         slider(l, "Скорость", "joy", 100, 30, 300);
         slider(l, "Не отвечать у центра", "joyDead", 7, 0, 40);
         check(l, "Вверх и вниз наоборот", "joyFlip", false);
         check(l, "Поменять стики местами в геймпаде", "joySwap", false);
         check(l, "Вибрация при нажатии", "joyBuzz", true);
         ScrollView s = new ScrollView(this); s.addView(l);
-        new AlertDialog.Builder(this).setTitle("Настройки джойстика").setView(s).setPositiveButton("Готово", null)
-                .setNeutralButton("Сбросить", (d, w) -> { Outbox.prefs(this).edit().remove("joy").remove("joyDead").remove("joyFlip").remove("joySwap").remove("joyBuzz").apply(); joystick(); }).show();
+        me[0] = new AlertDialog.Builder(this).setTitle(view.game ? "Настройки джойстика" : "Настройки пульта").setView(s).setPositiveButton("Готово", null)
+                .setNeutralButton("Сбросить джойстик", (d, w) -> { Outbox.prefs(this).edit().remove("joy").remove("joyDead").remove("joyFlip").remove("joySwap").remove("joyBuzz").apply(); joystick(); }).show();
     }
     private void slider(LinearLayout to, String name, String key, int normal, int min, int max) {
         TextView t = new TextView(this);
@@ -111,8 +123,29 @@ public class RemoteActivity extends Screen implements Remote.Listener {
         c.setOnCheckedChangeListener((x, v) -> { Outbox.prefs(this).edit().putBoolean(key, v).apply(); joystick(); });
         to.addView(c);
     }
-    private void hold(String name, Runnable r) { view.keys.add(new RemoteView.Btn(name, null, r)); }
-    private void key(String name, int... vk) { hold(name, () -> remote.keys(vk)); }
+    private RemoteView.Btn key(int... vk) { return new RemoteView.Btn("", null, () -> remote.keys(vk)); }
+
+    // ---- Какие кнопки показывать ----
+    private static final class Offer {
+        final String name, id; final boolean normal; final RemoteView.Btn[] keys; final int[] row;
+        Offer(String name, String id, boolean normal, RemoteView.Btn... keys) { this.name = name; this.id = "remoteKey." + id; this.normal = normal; this.keys = keys; row = new int[keys.length]; for (int i = 0; i < keys.length; i++) row[i] = keys[i].row; }
+    }
+    private final java.util.List<Offer> offers = new java.util.ArrayList<>();
+    private void offer(String name, String id, boolean normal, RemoteView.Btn... keys) { for (RemoteView.Btn k : keys) if (k.text.isEmpty()) k.text = name; offers.add(new Offer(name, id, normal, keys)); }
+    private boolean shown(Offer o) { return Outbox.prefs(this).getBoolean(o.id, o.normal); }
+    private void show() {
+        view.release(); view.keys.clear();
+        for (Offer o : offers) if (shown(o)) for (int i = 0; i < o.keys.length; i++) { o.keys[i].row = o.row[i]; view.keys.add(o.keys[i]); }
+        view.place();
+    }
+    private void choose() {
+        String[] names = new String[offers.size()]; boolean[] on = new boolean[names.length];
+        for (int i = 0; i < names.length; i++) { names[i] = offers.get(i).name; on[i] = shown(offers.get(i)); }
+        new AlertDialog.Builder(this).setTitle("Кнопки пульта")
+                .setMultiChoiceItems(names, on, (d, i, v) -> { Outbox.prefs(this).edit().putBoolean(offers.get(i).id, v).apply(); show(); })
+                .setPositiveButton("Готово", null)
+                .setNeutralButton("Вернуть обычные", (d, w) -> { android.content.SharedPreferences.Editor e = Outbox.prefs(this).edit(); for (Offer o : offers) e.remove(o.id); e.apply(); show(); }).show();
+    }
     private void keyboard() {
         InputMethodManager m = getSystemService(InputMethodManager.class);
         view.requestFocus();
