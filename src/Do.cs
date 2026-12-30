@@ -40,6 +40,7 @@ namespace NeoRing
             var l = new List<Win>(); uint me = (uint)Process.GetCurrentProcess().Id;
             EnumWindows(delegate(IntPtr h, IntPtr p) { int cloak; uint pid; string t; if (IsWindowVisible(h) && Native.GetWindowThreadProcessId(h, out pid) != 0 && pid != me && (t = Seen.Title(h)).Length > 0 && !(DwmGetWindowAttribute(h, 14, out cloak, 4) == 0 && cloak != 0) && t != "Program Manager") l.Add(new Win { H = h, Title = t, App = Seen.App(h), Pid = pid }); return true; }, IntPtr.Zero); return l;
         }
+        public static void Unfold(IntPtr h) { ShowWindow(h, 4); } // развернуть, не забирая клавиатуру
         // only: из каких окон выбирать, null: из любых.
         public static Win Pick(string name, Func<Win, bool> only = null)
         {
@@ -176,6 +177,29 @@ namespace NeoRing
         public readonly List<string> Talk = new List<string>(); public readonly List<KeyValuePair<string, string>> Log = new List<KeyValuePair<string, string>>(); // кто: me, ai, step
         public bool Busy, Stopped, Trust; public string Now = "", Copy = ""; public Act Ask; public string Question = ""; TaskCompletionSource<bool> choice; Process proc; readonly HashSet<string> read = new HashSet<string>(); public string Who = Config.Ai;
         // Окна, которые человек отметил сам: с остальными не работаем. Диалоги, которые выбранная программа откроет потом, тоже годятся. Rest: окна, которые были открыты, но не отмечены.
+        // ---- несколько просьб сразу ----
+        // Думать, читать и работать с файлами просьбы могут одновременно. Мышь и клавиатура одни на всех: их держит одна просьба, пока не закончит, остальные ждут.
+        public static readonly List<Doer> All = new List<Doer>(); public static Doer Hand, Moving; public static DateTime Typing; // Moving: шаг мышью или клавиатурой идёт прямо сейчас. Typing: когда человек печатал новую просьбу
+        public static event Action<Doer> Any; public static event Action<Doer, string> Calls;
+        public string State = "", Next; public DateTime At = DateTime.Now; public bool Quiet; // State: queue, work, done, bad, stop, cut. Next: просьба, которая ждёт очереди. Quiet: работает внутри шаблона
+        public List<Hands.Win> Only { get { return only; } }
+        public string Title { get { string s = Log.Where(x => x.Key == "me").Select(x => x.Value).FirstOrDefault() ?? Next ?? ""; return Regex.Replace(s, @"\s+", " ").Trim(); } }
+        public string Status
+        {
+            get
+            {
+                if (Busy) return Ask != null ? "Ждёт вашего ответа" : Now.Length > 0 ? Now : "Выполняется"; if (State == "queue") return "В очереди"; string t = At.Date == DateTime.Today ? At.ToString("HH:mm") : At.ToString("d.MM HH:mm");
+                return (State == "done" ? "Готово" : State == "stop" ? "Остановлено" : State == "cut" ? "Прервано" : State == "wait" ? "Не запускалось" : "Не выполнено") + " · " + t;
+            }
+        }
+        async Task Turn()
+        {
+            for (; ; )
+            {
+                if (Stopped) throw new Halt(); string why = Hand != null && Hand != this ? "Жду: мышь и клавиатура заняты другой просьбой" : !Tied && Runner.Now != null ? "Жду, пока закончится шаблон" : All.Any(x => x != this && x.Ask != null) ? "Жду вашего ответа в другой просьбе" : (DateTime.UtcNow - Typing).TotalSeconds < 4 ? "Жду, пока вы допишете" : null;
+                if (why == null) { Hand = this; return; } if (Now != why) { Now = why; Tell(); } await Task.Delay(150);
+            }
+        }
         List<Hands.Win> only = new List<Hands.Win>(); HashSet<IntPtr> rest = new HashSet<IntPtr>();
         public void Use(List<Hands.Win> picked, IEnumerable<Hands.Win> all)
         {
@@ -193,11 +217,12 @@ namespace NeoRing
         bool Home(string url) { Uri a; if (!Tied || Site.Length == 0 || !Uri.TryCreate(url, UriKind.Absolute, out a)) return false; string root = Regex.Replace(Site, @"^(www|m)\.", ""); return a.Host == root || a.Host.EndsWith("." + root); }
         bool Allowed(Hands.Win w) { return only.Count == 0 || only.Any(x => x.H == w.H) || only.Any(x => x.Pid == w.Pid) && !rest.Contains(w.H); }
         public event Action Changed; public event Action<string> Attention; // Attention: нужен человек или всё готово
-        void Tell() { if (Changed != null) Changed(); }
+        void Tell() { if (Changed != null) Changed(); if (Any != null) Any(this); }
+        void Call(string s) { if (Attention != null) Attention(s); if (Calls != null) Calls(this, s); }
         void Add(string who, string s) { Log.Add(new KeyValuePair<string, string>(who, s)); Tell(); }
         public void Answer(bool ok) { if (choice != null) choice.TrySetResult(ok); }
         public void Stop() { if (!Busy) return; Stopped = true; Answer(false); try { if (proc != null) proc.Kill(); } catch (InvalidOperationException) { } catch (System.ComponentModel.Win32Exception) { } }
-        async Task<bool> May(Act a, string q) { Ask = a; Question = q; Now = ""; choice = new TaskCompletionSource<bool>(); Tell(); if (Attention != null) Attention(q); bool ok = await choice.Task; choice = null; Ask = null; Question = ""; Tell(); return ok && !Stopped; }
+        async Task<bool> May(Act a, string q) { Ask = a; Question = q; Now = ""; choice = new TaskCompletionSource<bool>(); Tell(); Call(q); bool ok = await choice.Task; choice = null; Ask = null; Question = ""; Tell(); return ok && !Stopped; }
         class Halt : Exception { }
 
         public static Act Parse(string s)
@@ -210,7 +235,7 @@ namespace NeoRing
         }
         public async void Go(string q)
         {
-            if (Busy) return; Busy = true; Stopped = Good = false; Copy = ""; Log.Add(new KeyValuePair<string, string>("me", q)); Talk.Add("Человек: " + q); string end = null, name = Ai.NameOf(Who); int wrong = 0;
+            if (Busy) return; Busy = true; State = "work"; Next = null; At = DateTime.Now; Stopped = Good = false; Copy = ""; Log.Add(new KeyValuePair<string, string>("me", q)); Talk.Add("Человек: " + q); string end = null, name = Ai.NameOf(Who); int wrong = 0;
             try
             {
                 for (int n = 1; end == null; n++)
@@ -225,9 +250,14 @@ namespace NeoRing
                 }
             }
             catch (Exception ex) { end = "Не получилось: " + ex.Message; }
-            if (Stopped) { end = "Остановлено."; Talk.Add("Результат: человек остановил работу."); } Busy = false; Now = ""; Ask = null; Add("ai", end ?? "Готово."); if (Attention != null) Attention(null); if (over != null) { var o = over; over = null; o.TrySetResult(Good && !Stopped); }
+            if (Stopped) { end = "Остановлено."; Talk.Add("Результат: человек остановил работу."); } if (Hand == this) Hand = null; Busy = false; State = Stopped ? "stop" : Good ? "done" : "bad"; At = DateTime.Now; Now = ""; Ask = null; Add("ai", end ?? "Готово."); Call(null); if (over != null) { var o = over; over = null; o.TrySetResult(Good && !Stopped); }
         }
         async Task<string> Step(Act a)
+        {
+            if (!new[] { "open", "click", "type", "keys", "savepicture", "telegram" }.Contains(a.Do)) return await Make(a);
+            await Turn(); Moving = this; try { return await Make(a); } finally { Moving = null; }
+        }
+        async Task<string> Make(Act a)
         {
             if (a.Do == "windows") { Now = "Смотрю, какие окна открыты…"; Tell(); var l = (await Hands.Own(new Func<List<Hands.Win>>(Hands.Windows))).Where(Allowed).ToList(); return l.Count == 0 ? only.Count > 0 ? "окна, которые выбрал человек, уже закрыты" : "открытых окон нет" : "открытые окна (название · программа):\n" + string.Join("\n", l.Select(x => x.Full)); }
             if (a.Do == "telegram") return await Post(a);
@@ -329,10 +359,73 @@ namespace NeoRing
         }
     }
 
+    // Список просьб хранится рядом с программой: что просили, шаги и ответ. Окна и разрешения в него не попадают.
+    static class ActStore
+    {
+        public class Row { public string State { get; set; } public string Who { get; set; } public string Copy { get; set; } public string Next { get; set; } public DateTime At { get; set; } public List<string[]> Log { get; set; } }
+        static readonly string Where = Path.Combine(Path.GetDirectoryName(Config.Exe), "Actions.json"); static bool loaded, broken; const int Keep = 60;
+        public static string Load()
+        {
+            if (loaded) return ""; loaded = true; if (!File.Exists(Where)) return "";
+            try
+            {
+                foreach (Row r in new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.Deserialize<List<Row>>(File.ReadAllText(Where, Encoding.UTF8)) ?? new List<Row>())
+                {
+                    var j = new Doer { State = r.State == "work" ? "cut" : r.State == "queue" ? "wait" : r.State ?? "bad", Who = r.Who == "grok" ? "grok" : "claude", Copy = r.Copy ?? "", Next = r.Next, At = r.At.ToLocalTime() };
+                    foreach (string[] x in r.Log ?? new List<string[]>()) if (x != null && x.Length == 2) { j.Log.Add(new KeyValuePair<string, string>(x[0], x[1] ?? "")); j.Talk.Add((x[0] == "me" ? "Человек: " : x[0] == "ai" ? "Твой прежний ответ: " : "Сделанный шаг: ") + x[1]); }
+                    Doer.All.Add(j);
+                }
+                return "";
+            }
+            catch (Exception ex) { broken = true; return "Прежний список действий не прочитался: " + ex.Message; }
+        }
+        public static void Save()
+        {
+            if (broken) { try { File.Copy(Where, Where + ".bad", true); broken = false; } catch (IOException) { return; } } // непрочитанный список не затираем без копии
+            foreach (Doer x in Doer.All.Where(x => !x.Busy && x.State != "queue").OrderByDescending(x => x.At).Skip(Keep).ToList()) Doer.All.Remove(x);
+            string s = new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.Serialize(Doer.All.Where(x => !x.Quiet).Select(x => new Row { State = x.State, Who = x.Who, Copy = x.Copy, Next = x.Next, At = x.At, Log = x.Log.Select(y => new[] { y.Key, y.Value }).ToList() }).ToList());
+            string tmp = Where + ".tmp"; File.WriteAllText(tmp, s, new UTF8Encoding(false)); if (File.Exists(Where)) File.Replace(tmp, Where, null); else File.Move(tmp, Where);
+        }
+    }
+
     class DoWindow : NeoWindow
     {
+        // ---- список просьб ----
+        const int Together = 3; // столько просьб идёт одновременно, следующие ждут в очереди
+        readonly ListBox list = new ListBox { Background = Brushes.Transparent, BorderThickness = new Thickness(0) }; readonly DockPanel side = new DockPanel(); readonly WrapPanel tools = new WrapPanel { Margin = new Thickness(0, 0, 0, 8) }; readonly Button halt = new Button { Content = "Стоп" }, again = new Button { Content = "Повторить", ToolTip = "Вписать эту просьбу заново" }, drop = new Button { Content = "Убрать", ToolTip = "Убрать из списка" }, clean = new Button { Content = "Очистить выполненные", FontSize = 13 }; string drawn; bool filling; DateTime asked; Act askedFor;
+        static bool Waits(Doer x) { return !x.Busy && x.State == "queue"; }
+        static int Rank(Doer x) { return x.Busy ? 0 : Waits(x) ? 1 : 2; }
+        void Keep() { try { ActStore.Save(); } catch (Exception ex) { now.Text = "Список действий не сохранился: " + ex.Message; } }
+        void Side()
+        {
+            if (closed) return; var l = Doer.All.OrderBy(Rank).ThenBy(x => Rank(x) == 1 ? x.At.Ticks : -x.At.Ticks).ToList(); string sig = string.Join("\n", l.Select(x => x.Title + "|" + x.Status)) + "|" + (job == null ? -1 : l.IndexOf(job)); if (sig == drawn) return; drawn = sig;
+            filling = true; list.Items.Clear(); clean.Visibility = l.Any(x => Rank(x) == 2) ? Visibility.Visible : Visibility.Collapsed;
+            foreach (Doer x in l)
+            {
+                var p = new StackPanel(); p.Children.Add(new TextBlock { Text = x.Title, FontSize = 14, Foreground = Brushes.White, TextWrapping = TextWrapping.Wrap, MaxHeight = 36, TextTrimming = TextTrimming.CharacterEllipsis });
+                p.Children.Add(new TextBlock { Text = x.Status, FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 2, 0, 0), Foreground = x.Busy && x.Ask != null ? new SolidColorBrush(Hue.Rgb(0xFF, 0x8A, 0xCB)) : x.Busy ? Cyan : x.State == "done" ? new SolidColorBrush(Hue.Rgb(0x3D, 0xFF, 0xB0)) : new SolidColorBrush(Hue.Rgb(0xA9, 0xC4, 0xD6)) });
+                var i = new ListBoxItem { Content = p, Tag = x, IsSelected = x == job, ToolTip = x.Title.Length > 60 ? new TextBlock { Text = x.Title, TextWrapping = TextWrapping.Wrap, MaxWidth = 360 } : null }; System.Windows.Automation.AutomationProperties.SetName(i, x.Title + ", " + x.Status); list.Items.Add(i);
+            }
+            filling = false;
+        }
+        void Pick(Doer j)
+        {
+            job = j; trust.IsChecked = j != null && j.Trust; picked.Clear(); if (j != null) { picked.AddRange(j.Only); who.SelectedIndex = j.Who == "grok" ? 1 : 0; } if (choose.Visibility == Visibility.Visible) Look(); Count(); Side(); View();
+        }
+        void Launch(Doer j, string q) { j.Next = q; j.State = "queue"; j.At = DateTime.Now; if (!Doer.All.Contains(j)) Doer.All.Add(j); Pump(); Keep(); }
+        void Pump() { if (closed) return; while (Doer.All.Count(x => x.Busy) < Together) { Doer j = Doer.All.Where(Waits).OrderBy(x => x.At).FirstOrDefault(); if (j == null) break; j.Go(j.Next); } }
+        void OnAny(Doer j) { if (closed) return; Side(); if (j == job) View(); else Show1(); }
+        // Просьбе нужен человек или она закончилась. Пока другая просьба нажимает и печатает, окно вперёд не лезет, чтобы ей не помешать.
+        async void OnCall(Doer j, string s)
+        {
+            if (closed || !Doer.All.Contains(j)) return;
+            if (s == null) { Keep(); Pump(); if (j.Quiet) return; if (Doer.All.Any(x => x.Busy)) { if (!IsVisible) App.Notify(j.State == "done" ? "Готово" : "Просьба закончилась", j.Title); return; } }
+            while (Doer.Moving != null && Doer.Moving != j) { await Task.Delay(100); if (closed) return; } if (s != null && j.Ask == null) return;
+            if (j != job && (job == null || job.Ask == null) && (s != null || !IsVisible)) Pick(j); Strip(null); if (!IsActive) Wake();
+        }
+
         readonly StackPanel chat = new StackPanel(), letters = new StackPanel(); readonly ScrollViewer scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Margin = new Thickness(0, 0, 0, 10) }; readonly TextBlock now = new TextBlock { FontSize = 13, Margin = new Thickness(8, 0, 0, 6), TextWrapping = TextWrapping.Wrap }, question = new TextBlock { FontSize = 16, Foreground = Brushes.White, TextWrapping = TextWrapping.Wrap };
-        readonly TextBox wish = new TextBox { AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, Height = 78, FontSize = 15, VerticalContentAlignment = VerticalAlignment.Stretch, Padding = new Thickness(10, 8, 10, 8), MaxLength = 6000 }; readonly Border permit; readonly Button go = Pink("Выполнить"), yes = Pink("Разрешить"), fresh = new Button { Content = "Новая просьба" }; readonly ComboBox who = new ComboBox { Width = 120, ToolTip = "Кто выполняет" };
+        readonly TextBox wish = new TextBox { AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, Height = 78, FontSize = 15, VerticalContentAlignment = VerticalAlignment.Stretch, Padding = new Thickness(10, 8, 10, 8), MaxLength = 6000 }; readonly Border permit; readonly Button go = Pink("Выполнить"), yes = Pink("Разрешить"), fresh = new Button { Content = "＋ Новая просьба", Height = 38, Margin = new Thickness(0, 0, 0, 8) }; readonly ComboBox who = new ComboBox { Width = 120, ToolTip = "Кто выполняет" };
         readonly CheckBox trust = new CheckBox { Content = "Не спрашивать", ToolTip = "Щёлкать без вопросов до конца этой просьбы. Про отправку, удаление и оплату спрошу всё равно" }; Doer job; Window strip; bool closed;
         readonly Button apps = new Button { HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 0, 8), ToolTip = "Отметить открытые программы, с которыми работать" }; readonly StackPanel open = new StackPanel(); readonly Border choose; List<Hands.Win> seen = new List<Hands.Win>(); readonly List<Hands.Win> picked = new List<Hands.Win>();
         void Count() { apps.Content = (picked.Count == 0 ? "Программы: любые" : "Программы: " + (picked.Count == 1 ? Short(picked[0].Title) : picked.Count.ToString())) + (choose.Visibility == Visibility.Visible ? "  ▴" : "  ▾"); }
@@ -354,24 +447,32 @@ namespace NeoRing
         static Button Pink(string s) { return new Button { Content = s, Height = 38, Foreground = Brushes.White, Background = new SolidColorBrush(Hue.Rgb(0x5C, 0x1E, 0x46)) }; }
         public DoWindow() : base("Выполнить действия", true)
         {
-            Width = 760; Height = 620; MinWidth = 440; MinHeight = 400; System.Windows.Automation.AutomationProperties.SetName(wish, "Что сделать"); who.Items.Add("Claude"); who.Items.Add("Grok"); who.SelectedIndex = Config.Ai == "grok" ? 1 : 0;
-            var no = new Button { Content = "Не надо", Height = 38, Margin = new Thickness(8, 0, 0, 0) }; yes.Click += delegate { if (job != null) job.Answer(true); }; no.Click += delegate { if (job != null) job.Answer(false); };
+            Width = 900; Height = 640; MinWidth = 440; MinHeight = 400; System.Windows.Automation.AutomationProperties.SetName(wish, "Что сделать"); who.Items.Add("Claude"); who.Items.Add("Grok"); who.SelectedIndex = Config.Ai == "grok" ? 1 : 0;
+            var no = new Button { Content = "Не надо", Height = 38, Margin = new Thickness(8, 0, 0, 0) }; yes.Click += delegate { if (job != null && (DateTime.UtcNow - asked).TotalMilliseconds > 400) job.Answer(true); }; no.Click += delegate { if (job != null) job.Answer(false); };
             var pair = new WrapPanel { Margin = new Thickness(0, 10, 0, 0) }; pair.Children.Add(yes); pair.Children.Add(no); var p = new StackPanel(); p.Children.Add(question); p.Children.Add(new ScrollViewer { MaxHeight = 210, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = letters }); p.Children.Add(pair); permit = new Border { Child = p, Background = Calm, CornerRadius = Round, Padding = new Thickness(16, 12, 16, 12), Margin = new Thickness(0, 0, 0, 10), Visibility = Visibility.Collapsed };
             var mic = new Button { Content = "\uE720", FontFamily = new FontFamily("Segoe MDL2 Assets"), FontSize = 16, Width = 44, Height = 38, Padding = new Thickness(0), ToolTip = "Сказать голосом", Margin = new Thickness(0, 0, 8, 0) }; System.Windows.Automation.AutomationProperties.SetName(mic, "Сказать голосом"); mic.Click += delegate { VoiceWindow.Dictate(this, wish, () => closed); };
-            var row = new DockPanel { Margin = new Thickness(0, 8, 0, 0), LastChildFill = false }; go.MinWidth = 120; DockPanel.SetDock(go, Dock.Right); row.Children.Add(go); foreach (FrameworkElement e in new FrameworkElement[] { mic, who, fresh, trust }) { e.VerticalAlignment = VerticalAlignment.Center; DockPanel.SetDock(e, Dock.Left); row.Children.Add(e); } fresh.Margin = new Thickness(8, 0, 0, 0);
+            var row = new DockPanel { Margin = new Thickness(0, 8, 0, 0), LastChildFill = false }; go.MinWidth = 120; DockPanel.SetDock(go, Dock.Right); row.Children.Add(go); foreach (FrameworkElement e in new FrameworkElement[] { mic, who, trust }) { e.VerticalAlignment = VerticalAlignment.Center; DockPanel.SetDock(e, Dock.Left); row.Children.Add(e); }
             choose = new Border { Child = new ScrollViewer { MaxHeight = 190, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Content = open }, Background = Calm, CornerRadius = Round, Padding = new Thickness(14, 10, 8, 10), Margin = new Thickness(0, 0, 0, 8), Visibility = Visibility.Collapsed };
-            apps.Click += delegate { bool show = choose.Visibility != Visibility.Visible; choose.Visibility = show ? Visibility.Visible : Visibility.Collapsed; Count(); if (show) Look(); }; Activated += delegate { if (choose.Visibility == Visibility.Visible && (job == null || !job.Busy)) Look(); }; Count();
-            var body = new DockPanel(); foreach (UIElement e in new UIElement[] { row, wish, apps, choose, permit, now }) { DockPanel.SetDock(e, Dock.Bottom); body.Children.Add(e); } scroll.Content = chat; body.Children.Add(scroll); Body = body;
-            go.Click += delegate { Go(); }; wish.PreviewKeyDown += delegate(object s, KeyEventArgs e) { if (e.Key == Key.Enter && (Keyboard.Modifiers & ModifierKeys.Shift) == 0) { e.Handled = true; if (job == null || !job.Busy) Go(); } }; fresh.Click += delegate { if (job != null && job.Busy) return; job = null; trust.IsChecked = false; picked.Clear(); if (choose.Visibility == Visibility.Visible) Look(); Count(); View(); wish.Focus(); };
-            trust.Click += delegate { if (job != null) job.Trust = trust.IsChecked == true; }; Closed += delegate { closed = true; if (job != null) job.Stop(); Strip(null); }; IsVisibleChanged += delegate { View(); }; Loaded += delegate { if (ShowActivated) wish.Focus(); }; View();
+            apps.Click += delegate { bool show = choose.Visibility != Visibility.Visible; choose.Visibility = show ? Visibility.Visible : Visibility.Collapsed; Count(); if (show) Look(); }; Activated += delegate { if (choose.Visibility == Visibility.Visible) Look(); }; Count();
+            var body = new DockPanel(); foreach (UIElement e in new UIElement[] { row, wish, apps, choose, permit, now }) { DockPanel.SetDock(e, Dock.Bottom); body.Children.Add(e); } DockPanel.SetDock(tools, Dock.Top); foreach (Button b in new[] { halt, again, drop }) { b.Margin = new Thickness(0, 0, 8, 0); tools.Children.Add(b); } body.Children.Add(tools); scroll.Content = chat; body.Children.Add(scroll);
+            DockPanel.SetDock(fresh, Dock.Top); DockPanel.SetDock(clean, Dock.Bottom); side.Children.Add(fresh); side.Children.Add(clean); side.Children.Add(list); ScrollViewer.SetHorizontalScrollBarVisibility(list, ScrollBarVisibility.Disabled); System.Windows.Automation.AutomationProperties.SetName(list, "Список просьб");
+            var both = new DockPanel { Tag = Isles.Fixed }; /* стороны у неё меняет ширина окна */ both.Children.Add(side); both.Children.Add(body); Body = both; Action fit = delegate { bool wide = base.Plain(ActualWidth) >= 700; DockPanel.SetDock(side, wide ? Dock.Left : Dock.Top); side.Width = wide ? 230 : double.NaN; side.Height = wide ? double.NaN : 200; who.Width = wide ? 120 : 92; go.MinWidth = wide ? 120 : 96; clean.Height = wide ? 34 : 0; side.Margin = wide ? new Thickness(0, 0, 14, 0) : new Thickness(0, 0, 0, 8); }; SizeChanged += delegate { fit(); }; fit();
+            list.SelectionChanged += delegate { var i = list.SelectedItem as ListBoxItem; if (!filling && i != null) Pick((Doer)i.Tag); };
+            halt.Click += delegate { if (job == null) return; if (Waits(job)) { job.State = "stop"; job.At = DateTime.Now; Keep(); Side(); View(); } else job.Stop(); };
+            again.Click += delegate { if (job == null) return; string q = job.Title.Length > 0 ? job.Log.Where(x => x.Key == "me").Select(x => x.Value).FirstOrDefault() ?? job.Next ?? "" : ""; Pick(null); wish.Text = q; wish.Focus(); wish.CaretIndex = q.Length; };
+            drop.Click += delegate { if (job == null || job.Busy) return; Doer.All.Remove(job); Keep(); Pick(null); };
+            clean.Click += delegate { var gone = Doer.All.Where(x => Rank(x) == 2).ToList(); if (!Confirm(this, "Убрать из списка всё, что уже закончилось? Всего: " + gone.Count + ". Сами файлы и сообщения не изменятся.", "Убрать")) return; foreach (Doer x in gone) if (Rank(x) == 2) Doer.All.Remove(x); Keep(); Pick(job != null && Doer.All.Contains(job) ? job : null); };
+            wish.TextChanged += delegate { Doer.Typing = wish.IsKeyboardFocused && wish.Text.Length > 0 ? DateTime.UtcNow : DateTime.MinValue; }; Doer.Any += OnAny; Doer.Calls += OnCall;
+            go.Click += delegate { Go(); }; wish.PreviewKeyDown += delegate(object s, KeyEventArgs e) { if (e.Key == Key.Enter && (Keyboard.Modifiers & ModifierKeys.Shift) == 0) { e.Handled = true; Go(); } }; fresh.Click += delegate { Pick(null); wish.Focus(); };
+            trust.Click += delegate { if (job != null) job.Trust = trust.IsChecked == true; }; Closed += delegate { closed = true; Doer.Any -= OnAny; Doer.Calls -= OnCall; Doer.Typing = DateTime.MinValue; foreach (Doer x in Doer.All.ToList()) { if (Waits(x) || x.Busy) x.State = "stop"; x.Stop(); } try { ActStore.Save(); } catch (Exception ex) { App.Notify("Список действий не сохранился", ex.Message); } Strip(null); }; IsVisibleChanged += delegate { View(); }; Loaded += delegate { if (ShowActivated) wish.Focus(); }; string bad = ActStore.Load(); job = Doer.All.FirstOrDefault(x => x.Busy); Side(); View(); if (bad.Length > 0) now.Text = bad;
         }
-        // Шаблон показывает здесь вопросы и ответ ИИ. Quiet: пока он идёт, окно появляется только с вопросом.
-        public bool Quiet; public bool Working { get { return job != null && job.Busy; } }
-        public void Take(Doer j) { job = j; j.Changed += delegate { if (!closed && job == j) View(); }; j.Attention += delegate(string s) { if (closed || job != j || Quiet && s == null) return; Strip(null); if (IsActive) return; Wake(); }; who.SelectedIndex = j.Who == "grok" ? 1 : 0; View(); }
+        // Шаблон показывает здесь вопросы и ответ ИИ. Пока он идёт, окно появляется только с вопросом.
+        public void Take(Doer j) { if (!Doer.All.Contains(j)) Doer.All.Add(j); Pick(j); }
         void Go()
         {
-            if (job != null && job.Busy) { job.Stop(); return; } string q = wish.Text.Trim(); if (q.Length == 0) { wish.Focus(); return; } string ai = who.SelectedIndex == 1 ? "grok" : "claude"; if (Ai.Exe(ai) == null) { now.Text = "Программа " + Ai.NameOf(ai) + " на этом компьютере не найдена."; return; }
-            if (job == null) Take(new Doer()); job.Who = ai; job.Trust = trust.IsChecked == true; job.Use(picked.ToList(), seen); choose.Visibility = Visibility.Collapsed; Count(); wish.Clear(); job.Go(q); View();
+            string q = wish.Text.Trim(); if (q.Length == 0) { wish.Focus(); return; } string ai = who.SelectedIndex == 1 ? "grok" : "claude"; if (Ai.Exe(ai) == null) { now.Text = "Программа " + Ai.NameOf(ai) + " на этом компьютере не найдена."; return; }
+            // Пока выбранная просьба идёт, новая запускается рядом. Доверие «Не спрашивать» на неё не переходит.
+            bool more = job != null && !job.Busy && !Waits(job); Doer j = more ? job : new Doer(); j.Who = ai; j.Trust = (more || job == null) && trust.IsChecked == true; j.Use(picked.ToList(), seen); choose.Visibility = Visibility.Collapsed; wish.Clear(); Doer.Typing = DateTime.MinValue; Launch(j, q); Pick(j);
         }
         // Пока окно спрятано за программой, сверху видно, что происходит. Esc останавливает.
         void Strip(string s)
@@ -381,15 +482,19 @@ namespace NeoRing
             Window w = strip; w.SizeChanged += delegate { w.Left = SystemParameters.WorkArea.Left + (SystemParameters.WorkArea.Width - w.ActualWidth) / 2; w.Top = SystemParameters.WorkArea.Top + 10; }; IntPtr h = IntPtr.Zero;
             w.SourceInitialized += delegate { h = new WindowInteropHelper(w).Handle; Native.SetWindowLong(h, -20, Native.GetWindowLong(h, -20) | 0x08000020); }; w.Show();
         }
+        void Show1() { var l = Doer.All.Where(x => x.Busy && !x.Quiet).ToList(); Doer j = l.FirstOrDefault(x => x == Doer.Hand) ?? l.FirstOrDefault(); Strip(j != null && !IsVisible && j.Now.Length > 0 && j.Ask == null ? j.Now + (l.Count > 1 ? "  ·  идёт ещё: " + (l.Count - 1) : "") : null); }
         void View()
         {
-            if (closed) return; chat.Children.Clear(); bool busy = job != null && job.Busy; if (job == null) chat.Children.Add(Bubble("ai", Hint));
-            else foreach (var x in job.Log) { if (x.Key == "step") chat.Children.Add(new TextBlock { Text = x.Value, FontSize = 13, Opacity = .8, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(12, 0, 40, 8) }); else chat.Children.Add(Bubble(x.Key, x.Value)); }
+            if (closed) return; chat.Children.Clear(); bool busy = job != null && job.Busy, waits = job != null && Waits(job); if (job == null) chat.Children.Add(Bubble("ai", Hint));
+            else foreach (var x in job.Log) { if (x.Key == "step") chat.Children.Add(new TextBlock { Text = "•  " + x.Value, FontSize = 13, Opacity = .8, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(12, 0, 40, 8) }); else chat.Children.Add(Bubble(x.Key, x.Value)); }
+            if (job != null && !busy && job.Next != null) { chat.Children.Add(Bubble("me", job.Next)); if (waits) chat.Children.Add(Bubble("ai", "Начну, когда закончится одна из просьб, которые уже идут. Одновременно идут " + Together + ".")); }
             if (job != null && !busy && job.Copy.Length > 0) { var c = Pink("Скопировать: " + (job.Copy.Length > 60 ? job.Copy.Substring(0, 60) + "…" : job.Copy)); c.HorizontalAlignment = HorizontalAlignment.Left; string v = job.Copy; c.Click += delegate { try { Clipboard.SetDataObject(v, true); now.Text = "Скопировано"; } catch (COMException) { now.Text = "Буфер обмена занят, попробуйте ещё раз"; } }; chat.Children.Add(c); }
-            now.Text = job == null ? "" : job.Now; go.Content = busy ? "Стоп" : job == null ? "Выполнить" : "Продолжить"; fresh.Visibility = job == null ? Visibility.Collapsed : Visibility.Visible; fresh.IsEnabled = who.IsEnabled = apps.IsEnabled = choose.IsEnabled = !busy;
+            now.Text = job == null ? "" : job.Now; go.Content = job == null || busy || waits ? "Выполнить" : "Продолжить"; go.ToolTip = busy || waits ? "Новая просьба пойдёт вместе с этой" : null;
+            tools.Visibility = job == null ? Visibility.Collapsed : Visibility.Visible; halt.Visibility = busy || waits ? Visibility.Visible : Visibility.Collapsed; again.Visibility = drop.Visibility = busy || waits ? Visibility.Collapsed : Visibility.Visible;
             Act a = job == null ? null : job.Ask; permit.Visibility = a == null ? Visibility.Collapsed : Visibility.Visible; letters.Children.Clear();
+            if (a != askedFor) { askedFor = a; asked = DateTime.UtcNow; }
             if (a != null) { question.Text = job.Question; yes.Content = a.Do == "telegram" ? a.Letters.All(x => x.Text.Length == 0) ? "Открыть" : "Отправить" : a.Do == "trash" ? "В корзину" : "Разрешить"; if (a.Do == "type" || new[] { "trash", "mkdir", "copy", "move", "rename" }.Contains(a.Do)) letters.Children.Add(Paper("", a.Text)); foreach (Letter x in a.Letters) letters.Children.Add(Paper(x.To, x.Text)); }
-            Strip(busy && !Quiet && !IsVisible && job.Now.Length > 0 && a == null ? job.Now : null); Dispatcher.BeginInvoke(new Action(scroll.ScrollToEnd), System.Windows.Threading.DispatcherPriority.Background);
+            Show1(); Dispatcher.BeginInvoke(new Action(scroll.ScrollToEnd), System.Windows.Threading.DispatcherPriority.Background);
         }
         static UIElement Paper(string to, string text) { var p = new StackPanel { Margin = new Thickness(0, 8, 0, 0) }; if (to.Length > 0) p.Children.Add(new TextBlock { Text = "Кому: " + to, Foreground = Cyan, FontSize = 14 }); p.Children.Add(new TextBox { Text = text, IsReadOnly = true, TextWrapping = TextWrapping.Wrap, Height = double.NaN, Background = Brushes.Transparent, Padding = new Thickness(0) }); return p; }
         static UIElement Bubble(string who, string text) { bool me = who == "me"; return new Border { Child = new TextBox { Text = text, IsReadOnly = true, TextWrapping = TextWrapping.Wrap, Height = double.NaN, FontSize = 15, Background = Brushes.Transparent, Padding = new Thickness(0) }, Background = me ? Mine : Calm, CornerRadius = Round, Padding = new Thickness(12, 9, 12, 9), Margin = new Thickness(me ? 40 : 0, 0, me ? 6 : 40, 10) }; }

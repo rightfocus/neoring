@@ -289,17 +289,17 @@ namespace NeoRing
     // Карточка поверх всех окон. Не забирает клавиатуру и ждёт ответа.
     class RemindCard : Window
     {
-        static RemindCard now; static DateTime stamp = DateTime.MaxValue; static List<Reminder> all = new List<Reminder>(); static bool told; static string shown = "";
+        static RemindCard now; static DateTime stamp = DateTime.MaxValue; static List<Reminder> all = new List<Reminder>(); static bool told, told2; static string shown = "";
         readonly StackPanel list = new StackPanel(); readonly DispatcherTimer top = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
         public static void Watch() { var t = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) }; t.Tick += delegate { Check(); }; t.Start(); Check(); }
         static void Check()
         {
             try { DateTime s = ReminderStore.Stamp; if (s != stamp) { all = ReminderStore.Load(); stamp = s; told = false; } } catch (Exception ex) { if (!told) App.Notify("Напоминания не прочитались", ex.Message); told = true; }
-            var due = all.Where(r => r.Live && r.When <= DateTime.Now).OrderBy(r => r.When).ToList(); string key = string.Join("|", due.Select(r => r.Id + r.When + r.Text)); if (key == shown) return;
-            bool more = due.Any(r => !shown.Contains(r.Id + r.When)); shown = key;
-            if (due.Count == 0) { if (now != null) now.Close(); return; }
-            if (now == null) { now = new RemindCard(); now.Closed += delegate { now.top.Stop(); now = null; }; now.Fill(due); now.Show(); now.top.Start(); } else now.Fill(due);
-            if (more) System.Media.SystemSounds.Exclamation.Play();
+            var due = all.Where(r => r.Live && r.When <= DateTime.Now).OrderBy(r => r.When).ToList(); var pills = new List<Dose>(); try { MedStore.Sweep(DateTime.Now); pills = MedStore.Due(DateTime.Now); told2 = false; } catch (Exception ex) { if (!told2) App.Notify("Медикаменты не прочитались", ex.Message); told2 = true; }
+            string key = string.Join("|", due.Select(r => r.Id + r.When + r.Text).Concat(pills.Select(x => x.Key + x.Med.Name + x.Med.Dose))); if (key == shown) return;
+            shown = key;
+            if (due.Count + pills.Count == 0) { if (now != null) now.Close(); return; }
+            if (now == null) { now = new RemindCard(); now.Closed += delegate { now.top.Stop(); now = null; }; now.Fill(due, pills); now.Show(); now.top.Start(); } else now.Fill(due, pills);
         }
         RemindCard()
         {
@@ -309,10 +309,22 @@ namespace NeoRing
             SourceInitialized += delegate { IntPtr h = new WindowInteropHelper(this).Handle; Native.SetWindowLong(h, -20, Native.GetWindowLong(h, -20) | 0x08000000); };
             top.Tick += delegate { Native.SetWindowPos(new WindowInteropHelper(this).Handle, new IntPtr(-1), 0, 0, 0, 0, 0x13); }; // остаёмся над окнами, открытыми позже
         }
-        void Fill(List<Reminder> due)
+        // Лекарства показываются первыми. Отметка сохраняется со временем нажатия.
+        void Pill(Dose d)
         {
-            list.Children.Clear();
-            foreach (Reminder r in due.Take(4))
+            var p = new StackPanel(); p.Children.Add(new TextBlock { Text = "МЕДИКАМЕНТЫ · " + Phrase.Say(d.Slot, DateTime.Now), FontSize = 12, Foreground = new SolidColorBrush(Hue.Rgb(0x22, 0xE6, 0xFF)) }); p.Children.Add(new TextBlock { Text = MedStore.Full(d.Med.Name, d.Med.Dose), FontSize = 19, Foreground = Brushes.White, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 10) });
+            var row = new WrapPanel(); row.Children.Add(Push("Принято", true, () => MedStore.Mark(d, "taken", DateTime.Now))); row.Children.Add(Push("Через 10 минут", false, () => MedStore.Later(d, 10))); row.Children.Add(Push("Пропустить", false, () => MedStore.Mark(d, "skipped", DateTime.Now))); p.Children.Add(row);
+            list.Children.Add(new Border { Background = new SolidColorBrush(Hue.Argb(0xF5, 0x0D, 0x14, 0x24)), CornerRadius = NeoWindow.Round, Padding = new Thickness(16, 12, 16, 14), Margin = new Thickness(0, 0, 0, 10), Child = p });
+        }
+        static Button Push(string s, bool main, Action a)
+        {
+            var b = new Button { Content = s, Height = 36, Padding = new Thickness(12, 0, 12, 0), Margin = new Thickness(0, 0, 8, 0), Focusable = false }; if (main) { b.Foreground = Brushes.White; b.Background = new SolidColorBrush(Hue.Rgb(0x5C, 0x1E, 0x46)); b.BorderBrush = new SolidColorBrush(Hue.Rgb(0xFF, 0x3D, 0xA8)); }
+            b.Click += delegate { try { a(); } catch (Exception ex) { App.Notify("Отметка не сохранилась", ex.Message); return; } Check(); }; return b;
+        }
+        void Fill(List<Reminder> due, List<Dose> pills)
+        {
+            list.Children.Clear(); foreach (Dose d in pills.Take(4)) Pill(d); int room = Math.Max(0, 4 - pills.Count), rest = due.Count + pills.Count - 4;
+            foreach (Reminder r in due.Take(room))
             {
                 Reminder x = r; var p = new StackPanel(); string rep = x.Repeat.Length > 0 && x.At.HasValue ? " · " + Phrase.SayRepeat(x.Repeat, x.At.Value) : "";
                 p.Children.Add(new TextBlock { Text = "НАПОМИНАНИЕ · " + Phrase.Say(x.When.Value, DateTime.Now) + rep, FontSize = 12, Foreground = new SolidColorBrush(Hue.Rgb(0x22, 0xE6, 0xFF)), TextWrapping = TextWrapping.Wrap });
@@ -320,7 +332,7 @@ namespace NeoRing
                 var row = new StackPanel { Orientation = Orientation.Horizontal }; row.Children.Add(Act("Готово", true, x, y => y.Done(DateTime.Now))); row.Children.Add(Act("Через 10 минут", false, x, y => y.Later(DateTime.Now.AddMinutes(10)))); row.Children.Add(Act("Через час", false, x, y => y.Later(DateTime.Now.AddHours(1)))); p.Children.Add(row);
                 list.Children.Add(new Border { Background = new SolidColorBrush(Hue.Argb(0xF5, 0x0D, 0x14, 0x24)), CornerRadius = NeoWindow.Round, Padding = new Thickness(16, 12, 16, 14), Margin = new Thickness(0, 0, 0, 10), Child = p });
             }
-            if (due.Count > 4) list.Children.Add(NeoWindow.Plate(new TextBlock { Text = "И ещё " + (due.Count - 4) + ". Покажу, когда ответите на эти", FontSize = 13 }));
+            if (rest > 0) list.Children.Add(NeoWindow.Plate(new TextBlock { Text = "И ещё " + rest + ". Покажу, когда ответите на эти", FontSize = 13 }));
         }
         static Button Act(string s, bool main, Reminder r, Action<Reminder> f)
         {

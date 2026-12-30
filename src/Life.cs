@@ -64,7 +64,7 @@ namespace NeoRing
             Directory.CreateDirectory(bin);
             string to = Path.Combine(bin, Path.GetFileName(n.File));
             if (File.Exists(to)) to = Path.Combine(bin, Guid.NewGuid().ToString("N") + ".txt");
-            File.Move(n.File, to);
+            File.Move(n.File, to); NoteFiles.Follow(n.File, to);
         }
     }
 
@@ -192,7 +192,9 @@ namespace NeoRing
 
     class Life : NeoWindow
     {
-        static readonly Color Cy = Hue.Rgb(0x22, 0xE6, 0xFF), Mg = Hue.Rgb(0xFF, 0x3D, 0xA8), Dim = Hue.Rgb(0x8F, 0xB4, 0xC8);
+        static Color Cy { get { return Hue.Rgb(0x22, 0xE6, 0xFF); } }
+        static Color Mg { get { return Hue.Rgb(0xFF, 0x3D, 0xA8); } }
+        static Color Dim { get { return Hue.Rgb(0x8F, 0xB4, 0xC8); } }
         readonly ListBox list = new ListBox();
         // Страница: первая строка файла — название, остальное — текст.
         readonly TextBox title = new TextBox { FontSize = 20, Height = 44, MaxLength = 200, Margin = new Thickness(0, 0, 0, 8) };
@@ -218,7 +220,7 @@ namespace NeoRing
         readonly Grid grid = new Grid();
         readonly DockPanel right = new DockPanel();
         readonly Button pages = new Button { Content = "Мои страницы", Margin = new Thickness(0, 0, 0, 10) };
-        Action place; bool aiMode;
+        Action place; bool aiMode; PinStrip pins;
 
         public Life(bool ai) : base("", true)
         {
@@ -236,6 +238,7 @@ namespace NeoRing
             var bar = new DockPanel { Margin = new Thickness(0, 10, 0, 0), LastChildFill = false };
             Dock(bar, task, System.Windows.Controls.Dock.Left); Dock(bar, item, System.Windows.Controls.Dock.Left); Dock(bar, hint, System.Windows.Controls.Dock.Left); Dock(bar, del, System.Windows.Controls.Dock.Right);
             var mid = new DockPanel(); Dock(mid, bar, System.Windows.Controls.Dock.Bottom);
+            pins = new PinStrip(this, () => current, Named1, s => { status.Text = s; }); Dock(mid, pins, System.Windows.Controls.Dock.Bottom); pins.Listen(mid);
             status.HorizontalAlignment = HorizontalAlignment.Right; status.VerticalAlignment = VerticalAlignment.Bottom; status.Margin = new Thickness(0, 0, 12, 8); status.IsHitTestVisible = false;
             Dock(mid, Hinted(title, "Название страницы", null), System.Windows.Controls.Dock.Top); mid.Children.Add(Hinted(edit, "Просто начните писать…\nВсё сохраняется само.", status));
             task.Click += delegate { Mark("☐ "); }; item.Click += delegate { Mark("• "); };
@@ -267,7 +270,7 @@ namespace NeoRing
             // Узкое окно (рядом с кольцом): в заметках список сверху, страница под ним; в «Улучшить жизнь» только разговор с ИИ.
             place = delegate
             {
-                double w = double.IsNaN(Width) ? ActualWidth : Width; bool slim = !aiMode && w < 620, talk = aiMode && w < 900; var star = new GridLength(1, GridUnitType.Star); var zero = new GridLength(0);
+                double w = Plain(double.IsNaN(Width) ? ActualWidth : Width); bool slim = !aiMode && w < 620, talk = aiMode && w < 900; var star = new GridLength(1, GridUnitType.Star); var zero = new GridLength(0);
                 left.Visibility = mid.Visibility = talk ? Visibility.Collapsed : Visibility.Visible; right.Visibility = aiMode ? Visibility.Visible : Visibility.Collapsed; pages.Visibility = talk ? Visibility.Visible : Visibility.Collapsed;
                 g.RowDefinitions[0].Height = slim ? new GridLength(150) : star; g.RowDefinitions[1].Height = slim ? star : zero;
                 g.ColumnDefinitions[0].Width = talk ? zero : new GridLength(210); g.ColumnDefinitions[1].Width = talk ? zero : star; g.ColumnDefinitions[2].Width = aiMode ? star : zero;
@@ -289,7 +292,7 @@ namespace NeoRing
             TextChangedEventHandler typed = delegate
             {
                 if (loading) return;
-                dirty = true; current.Text = title.Text.Length == 0 && edit.Text.Length == 0 ? "" : title.Text + "\r\n" + edit.Text; status.Text = ""; Relabel(); autosave.Stop(); autosave.Start();
+                dirty = true; current.Text = title.Text.Length == 0 && edit.Text.Length == 0 ? "" : title.Text + "\r\n" + edit.Text; status.Text = "Сохраняю…"; Relabel(); autosave.Stop(); autosave.Start();
             };
             title.TextChanged += typed; edit.TextChanged += typed;
             autosave.Tick += delegate { Flush(); };
@@ -323,7 +326,7 @@ namespace NeoRing
             double before = Width;
             aiMode = ai;
             Caption(ai ? "Улучшить свою жизнь" : "Заметки");
-            MinWidth = 440; Width = ai ? 1120 : 740; place();
+            MinWidth = Big(440); Width = Math.Min(Big(ai ? 1120 : 740), SystemParameters.WorkArea.Width); place();
             if (IsLoaded) { Left -= (Width - before) / 2; Arrange(); place(); }
             if (ai) Dispatcher.BeginInvoke(new Action(CheckLogin)); // через очередь окна, чтобы после await вернуться в его поток
         }
@@ -336,15 +339,16 @@ namespace NeoRing
             if (n == current) return;
             Flush();
             int cut = n.Text.IndexOf('\n');
-            loading = true; current = n; title.Text = (cut < 0 ? n.Text : n.Text.Substring(0, cut)).TrimEnd('\r'); edit.Text = cut < 0 ? "" : n.Text.Substring(cut + 1); loading = false; status.Text = "";
+            loading = true; current = n; title.Text = (cut < 0 ? n.Text : n.Text.Substring(0, cut)).TrimEnd('\r'); edit.Text = cut < 0 ? "" : n.Text.Substring(cut + 1); loading = false; status.Text = "Сохраняется сама"; pins.Fill();
         }
+        // К пустой странице добавляют файл: она получает его имя и сохраняется.
+        bool Named1(string name) { if (current.Text.Trim().Length == 0) title.Text = name; else if (current.File == null) dirty = true; return Flush() && current.File != null; }
         void Relabel() { foreach (ListBoxItem i in list.Items) if (i.Tag == current) i.Content = Label(current); }
         // Поле с бледной подсказкой, пока в нём пусто.
         static Grid Hinted(TextBox box, string text, UIElement over)
         {
             var t = new TextBlock { Text = text, FontSize = box.FontSize, Foreground = Br(Hue.Rgb(0x6B, 0x8C, 0xA0)), IsHitTestVisible = false }; if (box.AcceptsReturn) t.LineHeight = box.FontSize * 1.6;
-            if (box.AcceptsReturn) t.Margin = new Thickness(20, 16, 12, 0); else { t.Margin = new Thickness(20, 0, 12, 8); t.VerticalAlignment = VerticalAlignment.Center; }
-            box.TextChanged += delegate { t.Visibility = box.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed; };
+            Hint.Follow(t, box);
             var g = new Grid(); g.Children.Add(box); g.Children.Add(t); if (over != null) g.Children.Add(over); return g;
         }
         // ---- галочки и списки: это обычные знаки в тексте, поэтому файл остаётся простым ----
@@ -375,7 +379,7 @@ namespace NeoRing
         }
         void NewNote()
         {
-            var empty = list.Items.Cast<ListBoxItem>().FirstOrDefault(i => string.IsNullOrWhiteSpace(((Note)i.Tag).Text));
+            var empty = list.Items.Cast<ListBoxItem>().FirstOrDefault(i => string.IsNullOrWhiteSpace(((Note)i.Tag).Text) && !NoteFiles.Any((Note)i.Tag));
             if (empty == null) { empty = Row(new Note { Text = "" }); list.Items.Insert(0, empty); }
             list.SelectedItem = empty;
         }
@@ -385,7 +389,7 @@ namespace NeoRing
             if (!dirty) return true;
             try
             {
-                NoteStore.Save(current); dirty = false; status.Text = "Сохранено";
+                NoteStore.Save(current); dirty = false; status.Text = "✓ Сохранено, страница сохраняется сама";
                 Relabel();
                 return true;
             }

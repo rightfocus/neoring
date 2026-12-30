@@ -23,7 +23,7 @@ namespace NeoRing
         class Fault : Exception { public readonly int Code; public readonly string Kind; public readonly int Wait; public Fault(int code, string kind, string text, int wait) : base(text) { Code = code; Kind = kind; Wait = wait; } }
 
         public const string Mark = "В облаке", None = Mark + ", без репозитория", Other = Mark + ": другой адрес…";
-        public const string Loading = "Загружаю переписку…", KeyPage = "https://cursor.com/dashboard/api-keys";
+        public const string Loading = "Загружаю переписку…", KeyPage = "https://grok.com/dashboard/api-keys";
         public static readonly string[][] Modes = { new[] { "agent", "Делает работу" }, new[] { "plan", "Только составляет план" } };
         public static string Base = "https://api.cursor.com";
         static readonly string Dir = Path.GetDirectoryName(Config.Exe);
@@ -56,11 +56,23 @@ namespace NeoRing
             }
         }
         public static bool On { get { return Key() != null; } }
+        const string Masked = "Это сокращённая запись ключа из таблицы, по ней войти нельзя. Целиком ключ виден только один раз, сразу после создания. Создайте новый и скопируйте его кнопкой копирования.";
+        // Сайт отвечает одинаково на любой неверный ключ. По виду ключа можно сказать, что именно не так; сам ключ не показываем.
+        public static string Why(string k)
+        {
+            const int Whole = 69; // crsr_ и 64 знака
+            if (k.StartsWith("xai-")) return "Это ключ типа Grok API (xai-…), он только для моделей. Создайте новый на той же странице, но в поле Type выберите Grok Build.";
+            if (k.StartsWith("grok_")) return "Сайт не принял этот ключ. Создайте новый: тип Grok Build, без Team key, в разрешениях отметьте Run agents.";
+            if (!k.StartsWith("crsr_")) return "Сайт не принял этот ключ. Он не похож на ключ Grok Build: возможно, скопировалось его название или другой ключ.";
+            if (k.Length != Whole) return "Сайт не принял ключ. Похоже, он скопировался не целиком: в нём " + k.Length + " знаков, а обычно " + Whole + ".";
+            return "Ключ скопирован целиком, но сайт его не принял. Проверьте, что он не удалён на странице ключей, или создайте новый.";
+        }
         // Сначала проверяем ключ, потом сохраняем.
         public static void Connect(string k)
         {
-            k = (k ?? "").Trim(); if (!Regex.IsMatch(k, @"\A[\x21-\x7E]{16,500}\z")) throw new InvalidOperationException("Это не похоже на ключ. Скопируйте его целиком на странице API Keys.");
-            Call("GET", "/v1/agents?limit=1", null, k); File.WriteAllBytes(KeyFile, ProtectedData.Protect(Encoding.UTF8.GetBytes(k), Salt, DataProtectionScope.CurrentUser));
+            k = Regex.Replace(k ?? "", @"[\s\u200B-\u200D\u2060\uFEFF""']+", ""); if (Regex.IsMatch(k, @"…|\.\.|\*\*|•")) throw new InvalidOperationException(Masked); if (!Regex.IsMatch(k, @"\A[\x21-\x7E]{16,500}\z")) throw new InvalidOperationException("Это не похоже на ключ. Скопируйте его целиком на странице API Keys.");
+            try { Call("GET", "/v1/agents?limit=1", null, k); } catch (Fault f) { if (f.Code == 401) throw new InvalidOperationException(Why(k)); throw; }
+            File.WriteAllBytes(KeyFile, ProtectedData.Protect(Encoding.UTF8.GetBytes(k), Salt, DataProtectionScope.CurrentUser));
             lock (gate) { Forget(); key = k; keyRead = true; } Watch();
         }
         public static void Disconnect() { File.Delete(KeyFile); lock (gate) { Forget(); key = null; keyRead = true; } }
