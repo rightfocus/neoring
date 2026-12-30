@@ -24,7 +24,10 @@ namespace NeoRing
         public string Session = "", Summary = "", Draft = "";
         public string Who = "claude", Grok = ""; // кто меняет код и какую сессию продолжает Grok
         public bool Ready; // изменённый код собрался и запустился на проверке
-        public bool Tried; // сейчас работает пробная версия, прежняя лежит рядом
+        public bool Tried; // изменения установлены, прежняя версия лежит рядом
+        public bool Wait; // собрано, но ещё не установлено
+        public string Point = "", Before = "", Hash = ""; // Point: код до изменений, которых ещё нет в программе. Before: код до последней установки. Hash: какая программа установлена отсюда
+        public bool Web; // последней ставили версию с GitHub
         public List<ChatMessage> Log = new List<ChatMessage>();
     }
 
@@ -164,17 +167,99 @@ namespace NeoRing
         {
             if (Linked) { Ready1(); return; }
             if (!Here) { Directory.CreateDirectory(Base); Git("clone --branch main \"" + Url + "\" \"" + Dir + "\"", null, Base); }
-            else if (Pending()) return;
+            else if (Pending()) { Fresh(); return; }
             else
             {
                 try { Git("fetch origin main"); } catch (Exception) { if (!Own) throw; return; } // без интернета хватит того, что уже есть
-                if (Own && Load().Tried) return; // пробная версия новее той, с которой начинали
                 Git("reset --hard origin/main"); if (Own) Git("tag -d " + OwnTag);
             }
             Overlay();
             if (!File.Exists(Path.Combine(Dir, @"src\Code.cs"))) throw new Exception("код программы не нашёлся ни в ней самой, ни на GitHub");
         }
-        // Кладёт код самой программы поверх старого с GitHub. Если на GitHub появилось что-то новее, остаётся он.
+        // ---- код, из которого собрана работающая программа ----
+        static string Sub(string tree) { return Git("rev-parse " + tree + ":src").Trim(); }
+        // Снимок: всё как в on, а папка src из самой программы. null: программа не носит кода в себе.
+        static string Embed(string on)
+        {
+            using (Stream s = System.Reflection.Assembly.GetExecutingAssembly().GetManifestResourceStream("NeoRing.Source"))
+            {
+                if (s == null) return null; string t = Path.Combine(Path.GetTempPath(), "NeoRing-" + Guid.NewGuid().ToString("N")), src = Path.Combine(t, "src"), git = Git("rev-parse --absolute-git-dir").Trim();
+                try
+                {
+                    Directory.CreateDirectory(src); foreach (string n in new[] { ".gitignore", ".gitattributes" }) if (File.Exists(Path.Combine(Dir, n))) File.Copy(Path.Combine(Dir, n), Path.Combine(t, n));
+                    using (var zip = new System.IO.Compression.ZipArchive(s)) foreach (var e in zip.Entries)
+                    {
+                        if (e.FullName == ".base" || e.FullName.EndsWith("/")) continue; string to = Path.GetFullPath(Path.Combine(src, e.FullName)); if (!to.StartsWith(src + "\\")) continue;
+                        Directory.CreateDirectory(Path.GetDirectoryName(to)); using (Stream from = e.Open()) using (var f = File.Create(to)) from.CopyTo(f);
+                    }
+                    string at = "--git-dir=\"" + git + "\" --work-tree=. ";
+                    return WithIndex(f => { Git(at + "read-tree " + on, null, t, f); Git(at + "add -A -- src", null, t, f); return Git(at + "write-tree", null, t, f).Trim(); });
+                }
+                finally { try { Directory.Delete(t, true); } catch (IOException) { } }
+            }
+        }
+        // Программу могли обновить, пока в копии лежали старые изменения. Собрать их поверх прежнего кода значило бы потерять всё новое,
+        // поэтому сначала переносим изменения на код той программы, которая сейчас работает.
+        public static void Fresh()
+        {
+            if (Linked || !Here) return; string start = Git("rev-parse " + Start + "^{commit}").Trim(), mine = Embed(start); if (mine == null) return;
+            string now = Snap(), e = Sub(mine); if (e == Sub(now) || e == Sub(start) || Git("for-each-ref --format=%(tree) " + Mark + "installed").Split('\n').Any(x => x.Trim().Length > 0 && Sub(x.Trim()) == e)) return;
+            Keep("do-" + DateTime.Now.ToString("yyyyMMdd-HHmmss"), now); string head = Git("rev-parse HEAD").Trim();
+            string b = Git(Me + "commit-tree " + mine + " -p " + start + " -m \"NeoRing: current version of the program\"").Trim(), w = Git(Me + "commit-tree " + now + " -p " + start + " -m work").Trim();
+            Git("reset --hard " + b); Git("clean -fd");
+            try { if (now != Git("rev-parse " + start + "^{tree}").Trim()) Git(Me + "cherry-pick -n " + w); }
+            catch (Exception) { Git("reset --hard " + head); Git("clean -fd"); Git("read-tree --reset -u " + now); Git("reset -q"); throw new Exception("NeoRing с тех пор обновилась, и прежние изменения с новым кодом не сочетаются. Нажмите «Убрать изменения» и повторите просьбу"); }
+            Git("reset -q"); Git("tag -f " + OwnTag + " " + b); var s = Load(); s.Point = s.Before = ""; s.Tried = false; Moved = true;
+        }
+        public static volatile bool Moved; // копию перенесли на новый код, прежние точки возврата не годятся
+        // Точка, к которой можно вернуть код: запись, метка и снимок файлов.
+        public static string Point()
+        {
+            string t = Snap(); Keep("point-" + t.Substring(0, 12), t); if (Linked) return "||" + t; string h = Git("rev-parse HEAD").Trim(); Git("update-ref " + Mark + "head-" + h.Substring(0, 12) + " " + h);
+            return h + "|" + (Own ? Git("rev-parse " + OwnTag + "^{commit}").Trim() : "") + "|" + t;
+        }
+        public static bool Same(string point) { return point.Length > 0 && point.Split('|')[2] == Snap(); }
+        // Возвращает код к точке. В папке, которую указал человек, трогает только то, что менял ИИ.
+        public static string Restore(string point)
+        {
+            var p = point.Split('|'); if (p.Length != 3 || p.Any(x => x.Length > 0 && !Regex.IsMatch(x, @"\A[0-9a-f]{40}\z"))) throw new Exception("точка возврата не прочиталась");
+            string now = Snap(); Keep("ubrano-" + DateTime.Now.ToString("yyyyMMdd-HHmmss"), now);
+            if (Linked)
+            {
+                var other = Between(Kept("end"), now); var mine = Between(p[2], now).Intersect(Touched()).ToList(); var left = mine.Where(other.Contains).ToList();
+                WithIndex(f =>
+                {
+                    Git("read-tree " + p[2], null, null, f); var had = new HashSet<string>(Git("ls-files -z", null, null, f).Split('\0'));
+                    foreach (string x in mine.Except(left)) if (had.Contains(x)) Git("-c core.autocrlf=false checkout-index -f -- \"" + x + "\"", null, null, f); else { string q = Path.Combine(Dir, x.Replace('/', '\\')); if (File.Exists(q)) File.Delete(q); }
+                    return 0;
+                });
+                Settle(); return left.Count == 0 ? "" : " Не тронула файлы, которые после ИИ менял кто-то ещё: " + string.Join(", ", left) + ".";
+            }
+            Git("reset --hard " + p[0]); Git("clean -fd"); if (p[1].Length > 0) Git("tag -f " + OwnTag + " " + p[1]); else if (Own) Git("tag -d " + OwnTag); Git("read-tree --reset -u " + p[2]); Git("reset -q"); return "";
+        }
+        // ---- версия с GitHub ----
+        static readonly string Web = Path.Combine(Base, "github"), Kept1 = Path.Combine(Base, "NeoRing.ini.before");
+        // Берёт свежий код с GitHub в отдельную папку. Возвращает, чем он отличается от нынешней программы.
+        public static string Fetch()
+        {
+            if (!Directory.Exists(Path.Combine(Web, ".git"))) { Directory.CreateDirectory(Base); Git("clone --branch main \"" + Url + "\" \"" + Web + "\"", null, Base); }
+            else { Git("fetch origin main", null, Web); Git("reset --hard origin/main", null, Web); Git("clean -fd", null, Web); }
+            if (!File.Exists(Path.Combine(Web, @"src\Code.cs"))) throw new Exception("на GitHub нет кода программы для Windows");
+            string when = Git("log -1 --format=%cd --date=format:%d.%m.%Y", null, Web).Trim(), made = "";
+            using (Stream s = System.Reflection.Assembly.GetExecutingAssembly().GetManifestResourceStream("NeoRing.Source"))
+                if (s != null) using (var zip = new System.IO.Compression.ZipArchive(s)) using (var r = new StreamReader(zip.GetEntry(".base").Open())) made = r.ReadToEnd().Trim();
+            bool old = false; if (Regex.IsMatch(made, @"\A[0-9a-f]{40}\z")) try { old = Git("diff --name-only " + made + " origin/main -- src", null, Web).Trim().Length == 0; } catch (Exception) { }
+            return "Код на GitHub от " + when + "." + (old ? " Он не новее вашей программы: если у вас есть изменения, которых нет на GitHub, они из программы пропадут." : " Если у вас есть изменения, которых нет на GitHub, из программы они пропадут.");
+        }
+        public static string BuildWeb() { return Build(Web) ?? Check(Path.Combine(Web, "NeoRing.exe")); }
+        // Своя копия кода тоже переходит на версию с GitHub. Папку, которую указал человек, не трогаем.
+        public static void TakeWeb()
+        {
+            File.Copy(Config.FilePath, Kept1, true); if (Linked || !Here) return;
+            Git("fetch origin main"); Git("reset --hard origin/main"); Git("clean -fd"); if (Own) Git("tag -d " + OwnTag);
+        }
+        public static string Sha(string file) { using (var h = System.Security.Cryptography.SHA256.Create()) using (var f = File.OpenRead(file)) return BitConverter.ToString(h.ComputeHash(f)).Replace("-", ""); }
+        // Кладёт код самой программы поверх кода с GitHub. Только если в программе нет ничего своего, берётся GitHub: там может быть новее.
         static void Overlay()
         {
             using (Stream s = System.Reflection.Assembly.GetExecutingAssembly().GetManifestResourceStream("NeoRing.Source"))
@@ -185,8 +270,7 @@ namespace NeoRing
                     string made; using (var r = new StreamReader(zip.GetEntry(".base").Open())) made = r.ReadToEnd().Trim();
                     if (File.Exists(Path.Combine(src, "Code.cs")))
                     {
-                        if (!Regex.IsMatch(made, @"\A[0-9a-f]{40}\z")) return;
-                        try { if (Git("diff --name-only " + made + " origin/main -- src").Trim().Length > 0) return; } catch (Exception) { return; }
+                        try { if (Sub(Embed("origin/main")) == Sub(made)) return; } catch (Exception) { }
                     }
                     if (Directory.Exists(src)) Directory.Delete(src, true);
                     foreach (var e in zip.Entries)
@@ -200,16 +284,16 @@ namespace NeoRing
             Git("add -A"); Git(Me + "commit -F -", "NeoRing: current version of the program\n"); Git("tag " + OwnTag);
         }
         // Возвращает текст ошибки или null.
-        public static string Build()
+        public static string Build(string dir = null)
         {
-            string o, e; int code = Run("powershell.exe", "-NoProfile -ExecutionPolicy Bypass -File src\\build.ps1", Dir, null, Encoding.GetEncoding(System.Globalization.CultureInfo.CurrentCulture.TextInfo.OEMCodePage), 180000, out o, out e);
+            string o, e; int code = Run("powershell.exe", "-NoProfile -ExecutionPolicy Bypass -File src\\build.ps1", dir ?? Dir, null, Encoding.GetEncoding(System.Globalization.CultureInfo.CurrentCulture.TextInfo.OEMCodePage), 180000, out o, out e);
             string all = (o + "\n" + e).Trim(); return code == 0 ? null : all.Length > 4000 ? all.Substring(0, 4000) : all;
         }
         // Новая версия сама рисует своё окно настроек за краем экрана. Если она падает при запуске, это видно здесь.
-        public static string Check()
+        public static string Check(string exe = null)
         {
             Directory.CreateDirectory(Base); string png = Path.Combine(Base, "check.png"), o, e; if (File.Exists(png)) File.Delete(png);
-            int code = Run(Built, "--shot \"" + png + "\"", Dir, null, Encoding.UTF8, 30000, out o, out e); bool ok = code == 0 && File.Exists(png);
+            int code = Run(exe ?? Built, "--shot \"" + png + "\"", Base, null, Encoding.UTF8, 30000, out o, out e); bool ok = code == 0 && File.Exists(png);
             if (File.Exists(png)) File.Delete(png);
             return ok ? null : "Программа собралась, но падает при запуске (код " + code + ").";
         }
@@ -336,39 +420,42 @@ namespace NeoRing
         static string Side(string name) { return Path.Combine(Home, name); }
         public static bool CanReturn { get { return File.Exists(Side("NeoRing.old.exe")); } }
         // Вызывается, когда кольцо уже остановлено. Если новая версия сразу упала, возвращаем ту, что работала.
-        public static void Swap(bool back) { Swap(Config.Exe, back ? Side("NeoRing.old.exe") : Built, back, 6000); }
+        public static void Swap(bool back) { Swap(Config.Exe, back ? Side("NeoRing.old.exe") : Load().Web ? Path.Combine(Web, "NeoRing.exe") : Built, back, 6000); }
         static void Swap(string exe, string from, bool back, int wait)
         {
             string prev = Path.Combine(Path.GetDirectoryName(exe), "NeoRing.prev.exe"), old = Path.Combine(Path.GetDirectoryName(exe), "NeoRing.old.exe"), fresh = exe + ".new";
             var s = Load(); bool tried = s.Tried, moved = false; string why = null;
             try
             {
+                if (!back && !s.Web && Here) { string t = Snap(); Keep("installed-" + t.Substring(0, 12), t); }
                 File.Copy(from, fresh, true); if (File.Exists(prev)) File.Delete(prev);
                 File.Move(exe, prev); moved = true; File.Move(fresh, exe); // работающий файл Windows даёт переименовать, но не стереть
-                s.Tried = !back; Save(s);
+                if (back && File.Exists(Kept1)) { if (s.Web) File.Copy(Kept1, Config.FilePath, true); File.Delete(Kept1); } // прежняя программа могла не знать новых настроек и стереть их
+                s.Tried = !back; if (back) s.Web = false; s.Wait = false; s.Hash = Sha(exe); Save(s);
                 using (var p = Process.Start(new ProcessStartInfo(exe, "--code") { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(exe) }))
                     if (p.WaitForExit(wait)) why = "закрылась сразу после запуска";
-                // Прежней считается версия, которая была до всех проб.
-                if (why == null && !back && !tried) { if (File.Exists(old)) File.Delete(old); File.Move(prev, old); }
+                // «Вернуть как было» возвращает версию, которая работала до этой установки.
+                if (why == null && !back) { if (File.Exists(old)) File.Delete(old); File.Move(prev, old); }
             }
             catch (Exception ex) { why = ex.Message; }
             if (why == null) return;
             if (moved && File.Exists(prev)) { if (File.Exists(exe)) File.Delete(exe); File.Move(prev, exe); }
-            s = Load(); s.Tried = tried; s.Log.Add(new ChatMessage { Text = "Новая версия не запустилась (" + why + "), поэтому я вернула ту, что работала. Напишите, что исправить, или уберите изменения." }); if (!back) s.Ready = false;
+            s = Load(); s.Tried = back && tried; if (!back) { if (!s.Web) { s.Point = s.Before; s.Wait = false; } else if (s.Before.Length > 0) try { Restore(s.Before); } catch (Exception) { } s.Before = ""; s.Web = false; } s.Hash = Sha(exe); s.Log.Add(new ChatMessage { Text = "Новая версия не запустилась (" + why + "), поэтому я вернула ту, что работала. Напишите, что исправить, или уберите изменения." }); if (!back) s.Ready = false;
             Save(s); using (Process.Start(new ProcessStartInfo(exe, "--code") { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(exe) })) { }
         }
     }
 
     class CodeWindow : NeoWindow
     {
-        static readonly Color Mg = Hue.Rgb(0xFF, 0x3D, 0xA8), Wine = Hue.Rgb(0x5C, 0x1E, 0x46);
+        static Color Mg { get { return Hue.Rgb(0xFF, 0x3D, 0xA8); } }
+        static Color Wine { get { return Hue.Rgb(0x5C, 0x1E, 0x46); } }
         readonly TextBox ask = new TextBox { AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, Height = 84, VerticalContentAlignment = VerticalAlignment.Stretch, Padding = new Thickness(8), VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         readonly TextBox about = new TextBox { MaxLength = 100, Margin = new Thickness(0, 8, 0, 8), ToolTip = "Это описание увидят все на GitHub" };
         readonly StackPanel chat = new StackPanel();
         readonly ScrollViewer scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Margin = new Thickness(0, 0, 0, 10) };
         readonly TextBlock status = Plate(new TextBlock { FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 8, 0) });
         readonly TextBlock ready = new TextBlock { Foreground = Brushes.White, TextWrapping = TextWrapping.Wrap };
-        readonly Button go = Btn("Сделать"), images = Btn(""), test = Btn("Попробовать"), push = Btn("Отправить на GitHub"), diff = Btn("Что изменилось"), drop = Btn("Убрать изменения"), back = Btn("Вернуть прежнюю версию"), site = Btn("Код на GitHub"), place = Btn("Папка с кодом ▾");
+        readonly Button go = Btn("Сделать"), images = Btn(""), test = Btn("Установить"), push = Btn("Отправить на GitHub"), drop = Btn("Убрать изменения"), back = Btn("Вернуть как было"), web = Btn("Скачать с GitHub и переустановить"), site = Btn("Код на GitHub"), place = Btn("Папка с кодом ▾");
         readonly ComboBox who = new ComboBox { Width = 132, ToolTip = "Кто меняет код программы", VerticalAlignment = VerticalAlignment.Center };
         readonly Border panel; readonly DispatcherTimer autosave = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(800) };
         readonly CodeState state = Repo.Load(); readonly List<Ai.Part> shots = new List<Ai.Part>();
@@ -382,16 +469,16 @@ namespace NeoRing
             Width = 720; Height = 650; MinWidth = 440; MinHeight = 480;
             System.Windows.Automation.AutomationProperties.SetName(ask, "Что изменить в программе"); System.Windows.Automation.AutomationProperties.SetName(about, "Описание для GitHub");
             Pink(go); Pink(test); go.Margin = images.Margin = new Thickness(8, 0, 0, 0); images.ToolTip = "Убрать снимки";
-            var row = new WrapPanel(); foreach (Button b in new[] { test, push, diff, drop }) row.Children.Add(b);
+            var row = new WrapPanel(); foreach (Button b in new[] { test, back, push, drop }) row.Children.Add(b); back.ToolTip = "Вернуть программу и её код такими, какими они были до последней установки"; web.ToolTip = "Взять версию, которая лежит на GitHub, и поставить её вместо нынешней";
             var inside = new StackPanel(); inside.Children.Add(ready); inside.Children.Add(about); inside.Children.Add(row);
             panel = new Border { Child = inside, Background = Calm, CornerRadius = NeoWindow.Round, Padding = new Thickness(12, 10, 12, 2), Margin = new Thickness(0, 0, 0, 10), Visibility = Visibility.Collapsed };
             var bar = new DockPanel { Margin = new Thickness(0, 8, 0, 0) }; Dock(bar, go, System.Windows.Controls.Dock.Right); Dock(bar, images, System.Windows.Controls.Dock.Right); Dock(bar, who, System.Windows.Controls.Dock.Left); status.Margin = new Thickness(8, 0, 8, 0); bar.Children.Add(status);
             who.Items.Add("Claude Code"); who.Items.Add("Grok Build"); who.SelectedIndex = state.Who == "grok" ? 1 : 0; System.Windows.Automation.AutomationProperties.SetName(who, "Кто меняет код"); who.SelectionChanged += delegate { state.Who = who.SelectedIndex == 1 ? "grok" : "claude"; status.Text = ""; Keep(); };
-            var top = new WrapPanel(); top.Children.Add(place); top.Children.Add(site); top.Children.Add(back);
+            var top = new WrapPanel(); top.Children.Add(place); top.Children.Add(site); top.Children.Add(web);
             var p = new DockPanel(); Dock(p, top, System.Windows.Controls.Dock.Top); Dock(p, bar, System.Windows.Controls.Dock.Bottom); Dock(p, ask, System.Windows.Controls.Dock.Bottom); Dock(p, panel, System.Windows.Controls.Dock.Bottom);
             scroll.Content = chat; p.Children.Add(scroll); Body = p;
 
-            Bubble("Напишите обычными словами, что поменять в самой программе, например: «сделай кольцо крупнее» или «добавь кнопку с погодой». Claude Code или Grok Build изменит код, а я соберу новую версию и проверю, что она запускается. Дальше решаете вы: попробовать, отправить на GitHub или убрать.\n\nЭто занимает от пары минут и расходует лимит выбранного аккаунта. Claude Code можно показать снимок экрана, вставьте его через Ctrl+V.", false);
+            Bubble("Напишите обычными словами, что поменять в самой программе, например: «сделай кольцо крупнее» или «добавь кнопку с погодой». Claude Code или Grok Build изменит код, а я соберу программу, проверю, что она запускается, и сразу установлю. NeoRing при этом перезапустится. Не понравится, нажмите «Вернуть как было».\n\nЭто занимает от пары минут и расходует лимит выбранного аккаунта. Claude Code можно показать снимок экрана, вставьте его через Ctrl+V.", false);
             foreach (ChatMessage m in state.Log) Bubble(m.Text, m.Mine);
             ask.Text = state.Draft; ask.CaretIndex = ask.Text.Length; about.Text = state.Summary;
             ask.TextChanged += delegate { if (asking) return; state.Draft = ask.Text; autosave.Stop(); autosave.Start(); };
@@ -402,34 +489,33 @@ namespace NeoRing
             images.Click += delegate { shots.Clear(); Buttons(); };
             place.Click += delegate { Places(); };
             site.Click += delegate { Try(delegate { Actions.Start(Repo.Url, ""); }); };
-            diff.Click += async delegate
-            {
-                string f = Path.Combine(Path.GetTempPath(), "NeoRing изменения.txt");
-                if (await Quietly("Собираю список изменений…", delegate { File.WriteAllText(f, Repo.Diff(), Encoding.UTF8); })) Try(delegate { Actions.Start("notepad.exe", "\"" + f + "\""); });
-            };
             drop.Click += async delegate
             {
-                if (!Confirm(this, "Убрать все изменения, которые ещё не отправлены на GitHub?" + (state.Tried ? " Пробная версия продолжит работать, пока вы не вернёте прежнюю." : ""), "Убрать")) return;
-                string kept = ""; if (await Quietly("Убираю изменения…", delegate { kept = Repo.Drop(); })) { state.Session = state.Grok = state.Summary = about.Text = ""; state.Ready = false; Say(kept.Length > 0 ? "Изменения убраны." + kept : "Изменения убраны, код снова такой, каким был до них."); }
-                Refresh();
+                if (!Confirm(this, state.Point.Length > 0 ? "Убрать изменения, которые ещё не установлены? Сама программа не изменится." : "Убрать из кода все изменения, которые ещё не отправлены на GitHub?", "Убрать")) return;
+                await Drop1();
             };
             push.Click += async delegate
             {
                 string what = about.Text.Trim(); if (what.Length == 0) { status.Text = "Напишите коротко, что изменилось"; about.Focus(); return; }
                 int more = 0; if (!await Quietly("Смотрю, что уйдёт…", delegate { more = Repo.Others(); })) return;
                 if (!Confirm(this, "Отправить изменения на GitHub? Код и описание «" + what + "» увидят все." + (more > 0 ? " Вместе с ними уйдут и остальные неотправленные правки из папки с кодом, файлов: " + more + "." : "") + (Repo.Own ? " Сейчас там старая версия, поэтому вместе с изменениями уйдёт и весь нынешний код программы. Ваши настройки, чаты и заметки туда не попадают." : ""), "Отправить")) return;
-                if (await Quietly("Отправляю на GitHub…", delegate { Repo.Publish(what, state.Who); })) { state.Session = state.Grok = state.Summary = about.Text = ""; state.Tried = false; Say("Отправлено на GitHub: " + what + ". Файл для скачивания на странице проекта при этом не меняется, там прежний выпуск."); }
+                if (await Quietly("Отправляю на GitHub…", delegate { Repo.Publish(what, state.Who); })) { state.Session = state.Grok = state.Summary = about.Text = state.Before = state.Point = ""; state.Tried = false; Say("Отправлено на GitHub: " + what + ". Файл для скачивания на странице проекта при этом не меняется, там прежний выпуск."); }
                 Refresh();
             };
             test.Click += async delegate
             {
-                if (!Confirm(this, "NeoRing перезапустится уже с изменениями. Открытые окна программы закроются. Если новая версия не запустится, вернётся нынешняя.", "Попробовать")) return;
-                string bad = null; if (!await Quietly("Собираю новую версию…", delegate { bad = Repo.Build() ?? Repo.Check(); })) return;
-                if (bad != null) { state.Ready = false; Say("Эту версию запускать нельзя: " + bad); Refresh(); return; }
-                state.Ready = true; if (!state.Tried) Log("Новая версия запущена. Если всё нравится, отправьте её на GitHub. Если нет, напишите, что поправить, или верните прежнюю.");
-                Keep(); App.Restart(false);
+                if (App.Taken != null && !Confirm(this, App.Taken + " NeoRing перезапустится, и это прервётся.", "Установить")) return;
+                await Try1();
             };
-            back.Click += delegate { if (Confirm(this, "Вернуть версию, которая была до проб? NeoRing перезапустится, а изменения в коде останутся.", "Вернуть")) { Log("Прежняя версия снова работает."); Keep(); App.Restart(true); } };
+            back.Click += delegate { if (Confirm(this, state.Web ? "Вернуть программу, которая была до установки с GitHub? NeoRing перезапустится." : "Вернуть программу такой, какой она была до последнего изменения? NeoRing перезапустится.", "Вернуть")) Back1(); };
+            web.Click += async delegate
+            {
+                string what = ""; if (!await Quietly("Смотрю, что лежит на GitHub…", delegate { what = Repo.Fetch(); })) return;
+                if (!Confirm(this, what + " Настройки, заметки и чаты останутся. NeoRing перезапустится, а вернуть нынешнюю версию можно будет кнопкой «Вернуть как было»." + (App.Taken != null ? " " + App.Taken + " Это прервётся." : ""), "Переустановить")) return;
+                string bad = null, was = ""; if (!await Quietly("Собираю версию с GitHub…", delegate { bad = Repo.BuildWeb(); if (bad == null) { was = Repo.Here ? Repo.Point() : ""; Repo.TakeWeb(); } })) return;
+                if (bad != null) { Say("Версию с GitHub ставить нельзя, нынешняя осталась. " + bad); return; }
+                state.Before = was; state.Point = state.Session = state.Grok = state.Summary = about.Text = ""; state.Web = true; state.Ready = false; Log("Установлена версия с GitHub. Не понравится, нажмите «Вернуть как было»."); if (Keep()) App.Restart(false);
+            };
             ask.PreviewKeyDown += delegate(object o, KeyEventArgs e)
             {
                 if (e.Key == Key.Enter && (Keyboard.Modifiers & ModifierKeys.Shift) == 0) { e.Handled = true; if (!busy) Work(); }
@@ -444,6 +530,8 @@ namespace NeoRing
                     catch (Exception ex) { status.Text = "Снимок не вставился: " + ex.Message; }
             };
             Closing += delegate { Keep(); closed = true; Stop(); };
+            // Программу с тех пор обновили иначе: «Вернуть как было» вернуло бы уже не то.
+            try { if (state.Tried && state.Hash != Repo.Sha(Config.Exe)) { state.Tried = state.Wait = state.Web = false; state.Before = ""; } } catch (Exception) { }
             Loaded += delegate { if (ShowActivated) ask.Focus(); Dispatcher.BeginInvoke(new Action(Refresh)); };
             Buttons();
         }
@@ -480,9 +568,10 @@ namespace NeoRing
         void Buttons()
         {
             go.Content = asking ? "Стоп" : "Сделать"; go.IsEnabled = asking || !busy; ask.IsReadOnly = busy;
-            foreach (Button b in new[] { test, push, diff, drop, back, place }) b.IsEnabled = !busy; who.IsEnabled = !busy;
+            foreach (Button b in new[] { test, push, drop, back, place, web }) b.IsEnabled = !busy; who.IsEnabled = !busy;
             test.IsEnabled &= state.Ready; push.IsEnabled &= state.Ready;
-            back.Visibility = state.Tried && Repo.CanReturn ? Visibility.Visible : Visibility.Collapsed;
+            back.Visibility = state.Tried && Repo.CanReturn ? Visibility.Visible : Visibility.Collapsed; test.Visibility = state.Ready && state.Wait ? Visibility.Visible : Visibility.Collapsed;
+            push.Visibility = about.Visibility = pending ? Visibility.Visible : Visibility.Collapsed; drop.Visibility = pending && (state.Point.Length > 0 || !state.Tried) ? Visibility.Visible : Visibility.Collapsed;
             images.Content = "Снимков: " + shots.Count + "  ×"; images.Visibility = shots.Count > 0 && !busy ? Visibility.Visible : Visibility.Collapsed;
         }
         // Медленное действие в стороне от окна. false: не получилось, причина уже показана.
@@ -495,31 +584,32 @@ namespace NeoRing
             status.Text = ""; Buttons(); if (bad != null) Say("Не получилось: " + bad); return bad == null;
         }
         // Есть ли неотправленные изменения.
-        async void Refresh()
+        public async void Refresh()
         {
             List<string> files = null; bool any = false;
             try { any = await Task.Run(() => { files = Repo.Changed(); return Repo.Pending(); }); } catch (Exception ex) { status.Text = "Код не прочитался: " + ex.Message; }
-            if (closed) return;
-            panel.Visibility = any && !asking ? Visibility.Visible : Visibility.Collapsed;
-            if (any) ready.Text = (state.Ready ? state.Tried ? "Пробная версия работает. " : "Новая версия собрана и запускается. " : "Код изменён, но программа из него пока не собирается. ") + (files.Count > 0 ? "Изменено: " + string.Join(", ", files.Select(Path.GetFileName).Take(6)) + (files.Count > 6 ? " и ещё " + (files.Count - 6) : "") + "." : "Изменения записаны и ждут отправки.");
+            if (closed) return; changed1 = files == null ? 0 : files.Count;
+            pending = any; panel.Visibility = (any || state.Tried && Repo.CanReturn) && !asking ? Visibility.Visible : Visibility.Collapsed;
+            // Главное сразу и простыми словами: установлено или нет.
+            ready.Text = state.Point.Length > 0 ? state.Ready ? "Изменения готовы, но ещё не установлены." : "Последние изменения не установлены: программа с ними не собирается. Работает прежняя версия." : state.Tried ? state.Web ? "✓ Установлена версия с GitHub." : "✓ Изменения сохранены и установлены, программа уже работает с ними." : "В коде есть изменения, которых нет на GitHub.";
             Buttons(); scroll.ScrollToEnd();
         }
-        async void Work()
+        async void Work(string given = null)
         {
-            string q = ask.Text.Trim(); if (busy) return; if (q.Length == 0) { ask.Focus(); return; }
+            string q = given ?? ask.Text.Trim(); if (busy) return; if (q.Length == 0) { ask.Focus(); return; }
             string ai = Repo.NameOf(state.Who); if (Ai.Exe(state.Who) == null) { status.Text = "Программа " + ai + " на этом компьютере не найдена"; return; }
-            if (state.Who == "grok" && shots.Count > 0) { status.Text = "Снимки смотрит только Claude Code"; return; }
-            busy = asking = true; stopped = false; state.Draft = q; panel.Visibility = Visibility.Collapsed; ask.Clear(); Buttons();
-            var parts = shots.ToList(); shots.Clear(); Say(q, true); live = Bubble("Готовлю код программы…", false);
+            if (state.Who == "grok" && shots.Count > 0 && given == null) { status.Text = "Снимки смотрит только Claude Code"; return; }
+            busy = asking = true; stopped = false; panel.Visibility = Visibility.Collapsed; if (given == null) { state.Draft = q; ask.Clear(); } Buttons();
+            var parts = given == null ? shots.ToList() : new List<Ai.Part>(); if (given == null) shots.Clear(); Say(q, true); live = Bubble("Готовлю код программы…", false);
             Action<string> say = x => Dispatcher.BeginInvoke(new Action(delegate { if (live != null) live.Text = x + "…"; }));
             Ai.Result r; string bad = null; bool changed = false;
             try
             {
                 r = await Task.Run(() =>
                 {
-                    Repo.Sync(); if (stopped) return new Ai.Result { Text = "" };
+                    Repo.Sync(); if (Repo.Moved) { Repo.Moved = false; state.Point = state.Before = ""; state.Tried = false; } string was = Repo.Point(); if (state.Point.Length == 0) state.Point = was; if (stopped) return new Ai.Result { Text = "" };
                     say(ai + " думает"); Action<Process> on = p => { running = p; if (stopped) p.Kill(); };
-                    var a = Repo.Ask(q, parts, state, say, on); changed = Repo.Changed().Count > 0;
+                    var a = Repo.Ask(q, parts, state, say, on); changed = !Repo.Same(state.Point);
                     for (int i = 0; a.Ok && changed; i++)
                     {
                         if (stopped) break; say("Собираю новую версию"); bad = Repo.Build();
@@ -533,15 +623,62 @@ namespace NeoRing
             }
             catch (Exception ex) { r = new Ai.Result { Text = "Не получилось: " + ex.Message }; }
             running = null; busy = asking = false;
-            if (r.Ok || changed) state.Ready = r.Ok && changed && bad == null && !stopped;
+            if (!changed) state.Point = ""; if (changed) { state.Ready = r.Ok && bad == null && !stopped; state.Wait = state.Ready; }
             var m = Regex.Matches(r.Text, @"(?m)^[\s*]*ИТОГ:\s*(.+?)[\s*.]*$"); string text = r.Text;
             if (m.Count > 0) { state.Summary = m[m.Count - 1].Groups[1].Value; text = text.Remove(m[m.Count - 1].Index).Trim(); }
-            if (stopped) text = "Остановлено."; else if (r.Ok && bad != null) text += "\n\nНо программа из этого кода пока не собирается. Напишите «исправь» или уберите изменения.";
-            if (r.Ok && !stopped) state.Draft = "";
+            if (stopped) text = "Остановлено."; else if (r.Ok && bad != null) text += "\n\nНо программа из этого кода пока не собирается. Напишите «исправь» или уберите изменения. Сейчас работает прежняя версия.";
+            if (r.Ok && !stopped && given == null) state.Draft = "";
             if (closed) { if (!stopped) Log(text); Keep(); return; }
             chat.Children.Remove((UIElement)live.Parent); live = null;
-            if (!r.Ok || stopped) { ask.Text = q; shots.AddRange(parts); }
-            about.Text = state.Summary; status.Text = ""; Say(text); Refresh();
+            if ((!r.Ok || stopped) && given == null) { ask.Text = q; shots.AddRange(parts); }
+            about.Text = state.Summary; status.Text = ""; Say(text); Refresh(); if (!r.Ok || !changed || !state.Ready) return;
+            // Ставим сразу. Ждём только тогда, когда перезапуск прервал бы запись или другую работу.
+            string taken = App.Taken; if (taken != null) { Say(taken + " Поэтому изменения пока не установлены. Когда закончите, нажмите «Установить»."); return; } await Task.Delay(1500); if (!closed && !busy) await Install();
+        }
+        async Task Drop1()
+        {
+            string kept = ""; if (await Quietly("Убираю изменения…", delegate { kept = state.Point.Length > 0 ? Repo.Restore(state.Point) : Repo.Drop(); })) { state.Point = ""; state.Wait = false; state.Session = state.Grok = state.Summary = about.Text = ""; state.Ready = false; Say(kept.Length > 0 ? "Изменения убраны." + kept : "Изменения убраны, код снова такой, каким был до них."); }
+            Refresh();
+        }
+        async Task Try1()
+        {
+            string bad = null; if (!await Quietly("Собираю новую версию…", delegate { Repo.Fresh(); bad = Repo.Build() ?? Repo.Check(); })) return;
+            if (bad != null) { state.Ready = false; Say("Эту версию запускать нельзя: " + bad); Refresh(); return; }
+            state.Ready = true; await Install();
+        }
+        async Task Install()
+        {
+            string bad = null; if (Repo.Moved) { Repo.Moved = false; state.Point = state.Before = ""; } status.Text = "Устанавливаю…"; await Task.Yield(); if (state.Point.Length > 0) { state.Before = state.Point; state.Point = ""; } state.Web = false; state.Wait = false;
+            Log("Готово: изменения сохранены и установлены. Не понравится, нажмите «Вернуть как было»."); try { Repo.Save(state); } catch (Exception ex) { bad = ex.Message; }
+            if (bad != null) { Say("Не установилось: " + bad); return; } App.Restart(false);
+        }
+        // Возвращается и программа, и её код: иначе следующая просьба снова поставила бы то, что убрали.
+        async void Back1()
+        {
+            string note = ""; if (state.Before.Length > 0 && !await Quietly("Возвращаю, как было…", delegate { note = Repo.Restore(state.Before); })) return;
+            state.Before = state.Point = state.Session = state.Grok = state.Summary = about.Text = ""; state.Ready = state.Wait = false; Log("Готово: программа снова такая, какой была до последней установки." + note); Keep(); App.Restart(true);
+        }
+
+        // ---- просьбы с телефона ---- Подтверждение телефон спрашивает сам. Отправить на GitHub оттуда нельзя.
+        int changed1; bool pending;
+        public void FromPhone(string act, string text, string mode)
+        {
+            if (act == "stop") { if (asking) Stop(); return; }
+            if (act != "send" && act != "try" && act != "back" && act != "drop") throw new InvalidOperationException("Эта версия NeoRing так не умеет.");
+            if (busy) throw new InvalidOperationException("Подождите, прошлая просьба ещё выполняется.");
+            if (act == "send")
+            {
+                if (text.Trim().Length == 0) throw new InvalidOperationException("Напишите, что изменить."); if (text.Length > 20000) throw new InvalidOperationException("Слишком длинная просьба.");
+                if (mode == "claude" || mode == "grok") who.SelectedIndex = mode == "grok" ? 1 : 0; if (Ai.Exe(state.Who) == null) throw new InvalidOperationException("Программа " + Repo.NameOf(state.Who) + " на компьютере не найдена."); Work(text.Trim());
+            }
+            else if (act == "try") { if (!state.Ready || !state.Wait) throw new InvalidOperationException("Новых изменений для установки нет."); var t = Try1(); }
+            else if (act == "back") { if (!state.Tried || !Repo.CanReturn) throw new InvalidOperationException("Прежней версии рядом нет."); Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(Back1)); }
+            else { var t = Drop1(); }
+        }
+        public NeoRing.Phone.View Shown()
+        {
+            var v = new NeoRing.Phone.View { Title = "Изменить NeoRing", Busy = busy, Mode = state.Who, Note = live != null ? live.Text : status.Text }; v.Log = state.Log.Select(m => new NeoRing.Phone.Row { K = m.Mine ? "u" : "a", T = m.Text }).ToList();
+            v.More = new Dictionary<string, object> { { "ready", state.Ready && state.Wait && !busy }, { "tried", state.Tried }, { "back", state.Tried && Repo.CanReturn }, { "files", changed1 } }; return v;
         }
         void Stop()
         {

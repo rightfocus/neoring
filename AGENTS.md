@@ -3,8 +3,8 @@
 Отвечай владельцу проекта на русском, простыми словами.
 
 ## Что где лежит
-- `src/`: NeoRing, кольцо для Windows (C# 5, WPF, .NET Framework 4.8).
-- `phone/windows/`: NeoRingLink, программа на компьютере, с которой связывается телефон.
+- `src/`: NeoRing, кольцо для Windows (C# 5, WPF, .NET Framework 4.8). Связь с телефоном тоже здесь: `Link*.cs`.
+- `phone/windows/`: прежняя отдельная программа NeoRingLink. Больше не развивается, правки связи делай в `src/Link*.cs`.
 - `phone/android/`: приложение для телефона (Java, без XML-экранов). Как всё устроено: `phone/docs/LOGIC.md`.
 
 ## Сборка

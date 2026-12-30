@@ -17,7 +17,34 @@ cursor-cloud.json
 cursor.key
 Questions.json
 Questions/
+Prompts/
+Сессии NeoRing/
 Money.json
+Money до очистки *.json
+Saver.json
+Tags.json
+Crypto.json
+CryptoKeys.dat
+Studio.json
+Samples.json
+Memos.json
+Tasks.json
+Bookmarks.json
+BrowserSettings.json
+BrowserHistory.json
+RingTime.json
+Layout.json
+RingLock.json
+Plugins.json
+Isles.json
+Dock.json
+Commands.json
+Feelings.dat
+Meds.dat
+Alerts.dat
+/Phone/*.log
+Actions.json
+Actions.json.bad
 Areas.json
 Servers.json
 ServerSessions/
@@ -33,9 +60,32 @@ phone/android/build-play/
 play-key/
 *.jks
 *.aab
-NeoRingLink.key
-NeoRingLink.received
-NeoRingLink.nomouse
+NeoRingLink.*
+!/phone/windows/NeoRingLink.cs
+Icons.json
+Texts.json
+Scales.json
+Документы/
+*.bad
 
 # Сборка в облаке
 /out/
+Рисунки/
+Draw.json
+BoardAuto.json
+.keep/
+Задачи/
+
+# Банк, окошки, плагины и журналы на своём компьютере
+Bank.json
+BankView.json
+Privat.dat
+BoardWait.json
+Widgets.json
+PianoSound.json
+PluginFolders.json
+PluginNotes.json
+Cursor.log
+input.log
+Виды.json
+Глово/

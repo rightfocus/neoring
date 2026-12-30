@@ -125,6 +125,7 @@ namespace NeoRing
         static void Send(IEnumerable<INPUT> l) { INPUT[] a = l.ToArray(); if (SendInput((uint)a.Length, a, 40) != a.Length) throw new Exception("Windows не дала нажать клавиши. Возможно, программа запущена от имени администратора"); }
 
         public static Runner Now; public static string LastEnd;
+        public static Doer Mind { get { return Now == null ? null : Now.mind; } } public static void Halt() { if (Now != null) Now.stop = true; } // для телефона
         readonly TextBlock text = NeoWindow.Plate(new TextBlock { FontSize = 15, MaxWidth = 380, TextWrapping = TextWrapping.Wrap }); readonly StackPanel rows = new StackPanel { Margin = new Thickness(8, 2, 8, 4) };
         // Ход последнего запуска: окно шаблонов показывает его на шагах. At: номер шага, на котором всё закончилось или идёт сейчас.
         public class Trace { public string Key, End; public int At, Count; public bool Running; }
@@ -134,23 +135,24 @@ namespace NeoRing
         readonly Template job; readonly List<Step> steps; bool stop; uint pid; IntPtr hwnd;
 
         // Возвращает причину, если запускать нельзя.
-        public static string Run(Template t)
+        public static string Run(Template t, bool agreed = false) // agreed: человек уже согласился на телефоне
         {
             string bad; List<Step> l = Step.Parse(t.Steps, out bad); if (l == null) return bad;
             if (t.Target.Trim().Length > 0) l.Insert(0, Step.Opening(t.Target));
             if (l.Count == 0) return "В шаблоне пока нечего выполнять";
             int press = l.FindIndex(x => x.Types), first = l.FindIndex(x => x.Kind == "open"); if (press >= 0 && (first < 0 || first > press)) return "Чтобы печатать и нажимать, сначала нужно открыть одну программу строкой «Открыть»";
             if (Now != null) return "Уже выполняется «" + Now.job.Name + "». Esc остановит его";
+            if (Doer.Hand != null) return "Мышь и клавиатура сейчас заняты просьбой из «Выполнить действия». Дождитесь её или остановите";
             // Корзину показываем заранее. Файлы, которые создаст сам шаблон, здесь ещё не видны.
             var bin = l.Where(x => x.Kind == "trash").ToList(); if (bin.Count > 0)
             {
                 var gone = bin.SelectMany(x => FileWork.Doomed(x.Text)).ToList(); string what = gone.Count > 0 ? string.Join("\n", gone.Take(8)) + (gone.Count > 8 ? "\nи ещё " + (gone.Count - 8) : "") : string.Join("\n", bin.Select(x => x.Text));
-                if (!NeoWindow.Confirm(null, "Шаблон «" + t.Name + "» уберёт в корзину" + (gone.Count > 1 ? ", всего " + gone.Count : "") + ":\n" + what, "Запустить")) return "Не запущено";
+                if (!agreed && !NeoWindow.Confirm(null, "Шаблон «" + t.Name + "» уберёт в корзину" + (gone.Count > 1 ? ", всего " + gone.Count : "") + ":\n" + what, "Запустить")) return "Не запущено";
             }
             var think = l.Where(x => x.Kind == "ai").ToList(); if (think.Count > 0)
             {
                 if (Ai.Exe() == null) return "Программа " + Ai.Name + " на этом компьютере не найдена, а без неё шаг «В программе» не выполнить";
-                if (!NeoWindow.Confirm(null, Ai.Name + " сам выполнит:\n" + string.Join("\n", think.Select(x => "• " + x.Text)) + "\n\nДля этого он прочитает окно, которое откроет шаблон, и будет в нём нажимать и печатать. Перед отправкой, публикацией, удалением и другими важными нажатиями спрошу отдельно. Пароли вводите сами.", "Запустить")) return "Не запущено";
+                if (!agreed && !NeoWindow.Confirm(null, Ai.Name + " сам выполнит:\n" + string.Join("\n", think.Select(x => "• " + x.Text)) + "\n\nДля этого он прочитает окно, которое откроет шаблон, и будет в нём нажимать и печатать. Перед отправкой, публикацией, удалением и другими важными нажатиями спрошу отдельно. Пароли вводите сами.", "Запустить")) return "Не запущено";
             }
             App.CloseRing(); NeoWindow.HideAll(); Now = new Runner(t, l); Now.Show(); Now.Go(); return null;
         }
@@ -214,7 +216,7 @@ namespace NeoRing
             catch (Stopped) { end = "Остановлено"; }
             catch (Exception ex) { end = ex.Message; }
             Esc(false); LastEnd = end; Now = null; Last.Running = false; Last.End = end; if (end == null) Last.At = steps.Count; Tell(); Close();
-            if (mind != null) { mind.Tied = false; mind.Near = IntPtr.Zero; talk.Quiet = false; if (end != "Остановлено") talk.Wake(); } // ответ ИИ остаётся на виду, его можно продолжить
+            if (mind != null) { mind.Tied = false; mind.Near = IntPtr.Zero; mind.Quiet = false; if (end != "Остановлено") talk.Wake(); } // ответ ИИ остаётся на виду, его можно продолжить
             App.Notify(end == null ? "Готово: " + job.Name : "«" + job.Name + "» не закончен", string.Join(". ", notes.Concat(end == null ? new string[0] : new[] { end })));
         }
         static void Launch(string s) { string t = FileWork.Fill(s); if (Directory.Exists(t)) { Folder(t); return; } string url = Space.Url(t); Actions.Open(url ?? (t.Contains(" ") && File.Exists(t) ? "\"" + t + "\"" : s.StartsWith("\"") ? s : t)); }

@@ -302,7 +302,7 @@ namespace NeoRing
         readonly StackPanel setup = new StackPanel(), work = new StackPanel();
         readonly WrapPanel buttons = new WrapPanel();
         readonly Button connect = Pink("Подключить"), run = Pink("Выполнить"), think = new Button { Content = "Составить команду" };
-        readonly ComboBox boxes = new ComboBox { ToolTip = "Серверы. Каждый виден кругом рядом с кольцом" }; readonly TextBox label = Field("Название сервера"); Machine box;
+        readonly ComboBox boxes = new ComboBox { ToolTip = "Серверы. Каждый виден кругом рядом с кольцом" }; readonly TextBox label = Field("Название сервера"); Machine box, fixing; ServerAction fixed1; readonly Button keep = new Button { Content = "Запомнить как кнопку" }; // fixing: сервер, адрес или имя которого правим, fixed1: такая же правка кнопки
         readonly WrapPanel jobs = new WrapPanel(); readonly TextBlock found = Note(""); int scan; // jobs: что работает на сервере
         // Промт: ИИ сам идёт по шагам, а здесь видно каждый шаг и его результат.
         readonly Button go = Pink("Сделать"), yes = Pink("Выполнить"), no = new Button { Content = "Не надо" };
@@ -342,7 +342,7 @@ namespace NeoRing
             setup.Children.Add(Line(host, port, user, back, connect)); back.Click += delegate { if (busy) return; if (Machines.All.Count > 0) Use(box ?? Machines.All[0]); };
             setup.Children.Add(Note("Откроется чёрное окно. Если это первый вход, оно спросит, доверять ли серверу: сверьте отпечаток с панелью хостинга и напишите yes. Затем введите пароль от сервера, он не показывается, и нажмите Enter. NeoRing пароль не видит и не хранит: дальше вход идёт по ключу, который лежит только на этом компьютере."));
 
-            System.Windows.Automation.AutomationProperties.SetName(boxes, "Сервер"); var change = new Button { Content = "Убрать" }; var another = new Button { Content = "＋ Сервер", ToolTip = "Подключить ещё один сервер, их может быть сколько угодно" }; another.Click += delegate { if (!busy) boxes.SelectedIndex = boxes.Items.Count - 1; }; var top = Line(boxes, another, change); top.Margin = new Thickness(0);
+            System.Windows.Automation.AutomationProperties.SetName(boxes, "Сервер"); var change = new Button { Content = "\uE74D", FontFamily = new FontFamily("Segoe MDL2 Assets"), Width = 40, Padding = new Thickness(0) }; var edit = new Button { Content = "\uE70F", FontFamily = new FontFamily("Segoe MDL2 Assets"), Width = 40, Padding = new Thickness(0), ToolTip = "Изменить имя, адрес, порт или пользователя" }; System.Windows.Automation.AutomationProperties.SetName(edit, "Изменить"); System.Windows.Automation.AutomationProperties.SetName(change, "Убрать"); edit.Click += delegate { if (!busy && box != null) Setup(box); }; var another = new Button { Content = "＋ Сервер", ToolTip = "Подключить ещё один сервер, их может быть сколько угодно" }; another.Click += delegate { if (!busy) boxes.SelectedIndex = boxes.Items.Count - 1; }; var top = Line(boxes, another, edit, change); top.Margin = new Thickness(0);
             work.Children.Add(top); work.Children.Add(found); work.Children.Add(jobs); work.Children.Add(buttons);
             System.Windows.Automation.AutomationProperties.SetName(wish, "Что сделать на сервере"); go.Height = 64;
             hint = Note("Напишите, что сделать на сервере, например «поставь nginx и сделай страницу-заглушку». ИИ пойдёт по шагам: смотреть может сразу, а перед изменениями спросит. Вывод команд он читает, поэтому пароли на экран лучше не выводить"); work.Children.Add(hint);
@@ -351,7 +351,7 @@ namespace NeoRing
             var own = new Button { Content = "Своя команда" }; work.Children.Add(Line(agree, own));
             System.Windows.Automation.AutomationProperties.SetName(agree, "Когда спрашивать разрешение"); foreach (string s in new[] { "Спрашивать перед изменениями", "Спрашивать только про опасные шаги", "Всегда соглашаться с ИИ" }) agree.Items.Add(s); agree.SelectedIndex = Config.Agree; agree.SelectionChanged += delegate { Agreed(); };
             command.Margin = new Thickness(0, 8, 0, 0); manual.Children.Add(command);
-            var keep = new Button { Content = "Запомнить как кнопку" }; manual.Children.Add(Line(title, keep, run)); manual.Children.Add(Line(Note("Составить команду по просьбе сверху, но не запускать"), think)); work.Children.Add(manual);
+            manual.Children.Add(Line(title, keep, run)); manual.Children.Add(Line(Note("Составить команду по просьбе сверху, но не запускать"), think)); work.Children.Add(manual);
             own.Click += delegate { manual.Visibility = manual.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible; };
             var ask = new StackPanel(); ask.Children.Add(question); ask.Children.Add(step); ask.Children.Add(Line(new Border(), yes, no));
             permit = new Border { Child = ask, Background = Calm, CornerRadius = NeoWindow.Round, Padding = new Thickness(12, 10, 12, 10), Margin = new Thickness(0, 10, 0, 0), Visibility = Visibility.Collapsed };
@@ -368,7 +368,7 @@ namespace NeoRing
             connect.Click += delegate { Connect(); };
             change.ToolTip = "Убрать сервер из NeoRing, на самом сервере ничего не изменится";
             change.Click += delegate { if (busy || box == null || !Confirm(this, "Убрать сервер «" + box.Name + "» из NeoRing? На самом сервере ничего не изменится.", "Убрать")) return; string id = box.Id; box = null; try { Machines.Remove(id); } catch (Exception ex) { output.Text = ex.Message; } if (Machines.All.Count > 0) Use(Machines.All[0]); else { Server.Host = ""; Store(); Show(false); } };
-            boxes.SelectionChanged += delegate { if (filling) return; int n = boxes.SelectedIndex; if (busy) { Servers(); return; } if (n >= 0 && n < Machines.All.Count) Use(Machines.All[n]); else if (n >= 0) { label.Text = host.Text = ""; user.Text = "root"; port.Text = "22"; Show(false); host.Focus(); } };
+            boxes.SelectionChanged += delegate { if (filling) return; int n = boxes.SelectedIndex; if (busy) { Servers(); return; } if (n >= 0 && n < Machines.All.Count) Use(Machines.All[n]); else if (n >= 0) Setup(null); };
             Action news2 = delegate { Servers(); Services(); }; Machines.Changed += news2; Closed += delegate { Machines.Changed -= news2; };
             run.Click += delegate { if (busy) Stop(); else Launch(command.Text); };
             think.Click += delegate { Think(); };
@@ -377,6 +377,11 @@ namespace NeoRing
             keep.Click += delegate { Keep(); };
             Closed += delegate { closed = true; Stop(); };
             Loaded += delegate { if (ShowActivated) (Server.Host.Length > 0 ? wish : host).Focus(); };
+        }
+        // Поля подключения: пустые для нового сервера, заполненные для правки.
+        void Setup(Machine m)
+        {
+            fixing = m; label.Text = m == null || m.Name == m.Host ? "" : m.Name; host.Text = m == null ? "" : m.Host; user.Text = m == null ? "root" : m.User; port.Text = m == null ? "22" : m.Port; connect.Content = m == null ? "Подключить" : "Сохранить"; output.Text = ""; Show(false); (m == null ? host : label).Focus();
         }
         void Show(bool ready)
         {
@@ -390,7 +395,7 @@ namespace NeoRing
         // Дальше всё в этом окне относится к серверу m.
         void Use(Machine m)
         {
-            bool other = Server.Host != m.Host || Server.User != m.User || Server.Port != m.Port; box = m; Server.Host = m.Host; Server.User = m.User; Server.Port = m.Port; if (other) Store();
+            bool other = Server.Host != m.Host || Server.User != m.User || Server.Port != m.Port; box = m; fixing = null; connect.Content = "Подключить"; Server.Host = m.Host; Server.User = m.User; Server.Port = m.Port; if (other) Store();
             Show(true); Services(); if (job == null || job.Host != m.Host || job.User != m.User) Open(null); if (IsLoaded) Look(m); else Loaded += delegate { if (box == m) Look(m); };
         }
         public void Choose(string id, Service s)
@@ -419,19 +424,26 @@ namespace NeoRing
             foreach (ServerAction a in Server.Actions.ToList())
             {
                 ServerAction it = a; Button b = Quick(it.Name, delegate { if (busy) return; command.Text = it.Command; Launch(it.Command); });
-                b.BorderBrush = new SolidColorBrush(Hue.Rgb(0xFF, 0x3D, 0xA8)); b.ToolTip = it.Command + "\n\nПравая кнопка — убрать";
-                b.MouseRightButtonUp += delegate { if (Confirm(this, "Убрать кнопку «" + it.Name + "»? На сервере ничего не изменится.", "Убрать")) { Server.Actions.Remove(it); Store(); Fill(); } };
+                b.BorderBrush = new SolidColorBrush(Hue.Rgb(0xFF, 0x3D, 0xA8)); b.ToolTip = it.Command + "\n\nПравая кнопка — изменить или убрать";
+                b.MouseRightButtonUp += delegate(object o, MouseButtonEventArgs e) { e.Handled = true; Choice(b, "Изменить", delegate { fixed1 = it; title.Text = it.Name; command.Text = it.Command; keep.Content = "Сохранить кнопку"; manual.Visibility = Visibility.Visible; title.Focus(); }, "Убрать", delegate { if (Confirm(this, "Убрать кнопку «" + it.Name + "»? На сервере ничего не изменится.", "Убрать")) { Server.Actions.Remove(it); Store(); Fill(); } }); };
             }
+        }
+        static void Choice(UIElement at, string one, Action a, string two, Action b)
+        {
+            var m = new ContextMenu { PlacementTarget = at }; m.Resources.MergedDictionaries.Add(Settings.Skin()); m.Style = (Style)m.Resources[typeof(ContextMenu)];
+            var i = new MenuItem { Header = one }; i.Click += delegate { a(); }; m.Items.Add(i); var j = new MenuItem { Header = two }; j.Click += delegate { b(); }; m.Items.Add(j); m.IsOpen = true;
         }
         Button Quick(string s, Action a) { var b = new Button { Content = s, Margin = new Thickness(0, 8, 8, 0) }; b.Click += delegate { a(); }; buttons.Children.Add(b); return b; }
         bool Store() { try { Server.Save(); return true; } catch (Exception ex) { output.Text = "Не сохранилось: " + ex.Message; return false; } }
 
         async void Connect()
         {
-            if (busy || !Server.Installed) return;
+            if (busy) return; Machine one = fixing;
             string h = host.Text.Trim(), u = user.Text.Trim(), n = port.Text.Trim(), bad = Server.Check(h, u, n);
             if (bad != null) { output.Text = bad; return; }
-            Busy(true); output.Text = "Проверяю связь…";
+            Machine same = one == null ? null : Machines.At(u, h, n); if (same != null && same != one) { output.Text = "Этот сервер уже есть в списке: " + same.Name; return; }
+            if (same != null) { try { Use(Machines.Change(one.Id, label.Text, u, h, n)); output.Text = "Сохранено"; } catch (Exception ex) { output.Text = "Не сохранилось: " + ex.Message; } return; } // адрес прежний: связь проверять незачем
+            if (!Server.Installed) return; Busy(true); output.Text = "Проверяю связь…";
             try
             {
                 await Task.Run(() => Server.MakeKey());
@@ -445,7 +457,7 @@ namespace NeoRing
                 }
                 if (!r.Ok) { output.Text = r.Text; return; }
                 Server.Host = h; Server.User = u; Server.Port = n; if (Store()) output.Text = "Подключено! Выберите действие или напишите, что нужно сделать.";
-                box = Machines.Add(label.Text, u, h, n); Show(true); Use(box);
+                box = one == null ? Machines.Add(label.Text, u, h, n) : Machines.Change(one.Id, label.Text, u, h, n); Show(true); Use(box);
             }
             catch (Exception ex) { output.Text = "Не получилось: " + ex.Message; }
             finally { Busy(false); }
@@ -532,8 +544,8 @@ namespace NeoRing
             string n = title.Text.Trim(), c = command.Text.Trim();
             if (c.Length == 0) { output.Text = "Сначала напишите команду."; return; }
             if (n.Length == 0) { output.Text = "Напишите название кнопки слева от «Запомнить»."; title.Focus(); return; }
-            Server.Actions.RemoveAll(a => a.Name == n); Server.Actions.Add(new ServerAction { Name = n, Command = c });
-            if (Store()) { output.Text = "Кнопка «" + n + "» добавлена."; title.Clear(); } Fill();
+            bool was = fixed1 != null && Server.Actions.Contains(fixed1); ServerAction x = was ? fixed1 : new ServerAction(); Server.Actions.RemoveAll(a => a != x && a.Name == n); x.Name = n; x.Command = c; if (!was) Server.Actions.Add(x);
+            if (Store()) { output.Text = "Кнопка «" + n + (was ? "» сохранена." : "» добавлена."); title.Clear(); fixed1 = null; keep.Content = "Запомнить как кнопку"; } Fill();
         }
         void Started(Process p) { running = p; if (stopped) p.Kill(); }
         void Busy(bool on) { if (on && !busy) stopped = false; else if (!on) running = null; busy = on; run.Content = on ? "Стоп" : "Выполнить"; go.Content = on || job != null && job.Busy ? "Стоп" : job != null ? "Продолжить" : "Сделать"; connect.IsEnabled = think.IsEnabled = buttons.IsEnabled = !on; }

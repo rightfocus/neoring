@@ -24,7 +24,7 @@ namespace NeoRing
         public static string Projects = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "Cursor");
         public static string Store = Path.Combine(Path.GetDirectoryName(Config.Exe), "cursor.json");
         const int MaxRuns = 5; static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
-        readonly object gate = new object(); readonly Dictionary<string, Run> runs = new Dictionary<string, Run>(); List<Item> items;
+        readonly object gate = new object(); readonly Dictionary<string, Run> runs = new Dictionary<string, Run>(); public override bool Working { get { lock (gate) return runs.Count > 0; } } List<Item> items;
         // Без полного доступа консольный Cursor файлы не меняет, только отвечает, поэтому режима «Правит файлы в папке» здесь нет.
         static readonly string[][] modes = { new[] { "look", "Только смотрит" }, new[] { "full", "Делает всё без вопросов" } };
 
@@ -100,6 +100,12 @@ namespace NeoRing
         public override void Allow(string id) { throw new InvalidOperationException("Разрешение уже не нужно."); }
         public override void Stop(string id) { if (CursorCloud.Is(id)) { CursorCloud.Stop(id); return; } lock (gate) { Run r; if (!runs.TryGetValue(id, out r)) return; r.Stopped = true; if (r.Job != IntPtr.Zero) Jobs.Kill(r.Job); else try { r.P.Kill(); } catch (InvalidOperationException) { } catch (System.ComponentModel.Win32Exception) { } } }
         public override void Delete(string id) { if (CursorCloud.Is(id)) { CursorCloud.Archive(id); return; } lock (gate) { if (runs.ContainsKey(id)) throw new InvalidOperationException("Cursor ещё работает. Дождитесь ответа или нажмите «Стоп»."); All1().Remove(Of(id)); Save(); } }
+        public override void Rename(string id, string title)
+        {
+            title = Cut(title, 90); if (title.Length == 0) throw new InvalidOperationException("Напишите имя сессии.");
+            if (CursorCloud.Is(id)) throw new InvalidOperationException("Имя сессии на сайте Cursor меняется на сайте.");
+            lock (gate) { Item i = Of(id); i.Title = title; Save(); }
+        }
         public override void Terminal(string id)
         {
             if (CursorCloud.Is(id)) { Actions.Start(CursorCloud.Site(id), ""); return; }

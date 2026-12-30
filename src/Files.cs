@@ -105,7 +105,7 @@ namespace NeoRing
 
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct OP { public IntPtr w; public uint func; public string from, to; public ushort flags; [MarshalAs(UnmanagedType.Bool)] public bool aborted; public IntPtr map; public string title; }
         [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern int SHFileOperation(ref OP o);
-        static void Bin(string p)
+        public static void Bin(string p)
         {
             Guard(p); if (p.StartsWith("\\\\") || new DriveInfo(Path.GetPathRoot(p)).DriveType != DriveType.Fixed) throw new Exception("На этом диске нет корзины, поэтому я не удаляю: " + p);
             var o = new OP { func = 3, from = p + "\0\0", flags = 0x4 | 0x10 | 0x40 | 0x400 | 0x4000 }; // тихо, без вопросов, в корзину; если в неё не помещается, Windows спросит

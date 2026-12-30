@@ -101,7 +101,9 @@ namespace NeoRing
     class TunerDial : FrameworkElement
     {
         public double? Cents; public bool Good;
-        static readonly Color Cy = Hue.Rgb(0x22, 0xE6, 0xFF), Mg = Hue.Rgb(0xFF, 0x3D, 0xA8), Gr = Hue.Rgb(0x3D, 0xFF, 0xA0);
+        static Color Cy { get { return Hue.Rgb(0x22, 0xE6, 0xFF); } }
+        static Color Mg { get { return Hue.Rgb(0xFF, 0x3D, 0xA8); } }
+        static Color Gr { get { return Hue.Rgb(0x3D, 0xFF, 0xA0); } }
         static Point At(Point o, double r, double cents) { double a = (cents * 1.2 - 90) * Math.PI / 180; return new Point(o.X + r * Math.Cos(a), o.Y + r * Math.Sin(a)); }
         protected override void OnRender(DrawingContext d)
         {

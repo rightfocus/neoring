@@ -59,6 +59,13 @@ namespace NeoRing
             Machine m = At(user, host, port); if (m == null) All.Add(m = new Machine { User = user, Host = host, Port = port, Name = host });
             if (name.Trim().Length > 0) m.Name = name.Trim(); Keep(); return m;
         }
+        // Исправили имя или адрес. По новому адресу другой сервер, поэтому его сервисы ищем заново.
+        public static Machine Change(string id, string name, string user, string host, string port)
+        {
+            Machine m = Get(id); if (m == null) return Add(name, user, host, port); bool other = m.Host != host || m.Port != port; m.Host = host; m.Port = port; m.User = user; m.Name = name.Trim().Length > 0 ? name.Trim() : host;
+            if (other) { m.Services = new List<Service>(); m.Seen = false; m.Memory = m.Disk = -1; m.Bad = ""; m.Tried = DateTime.MinValue; } Keep(); return m;
+        }
+        public static void Unplace(string id) { Machine m = Get(id); if (m == null || !m.Placed) return; m.X = m.Y = 0; m.Placed = false; Save(); }
         public static void Move(string id, int x, int y) { Machine m = Get(id); if (m == null) return; m.X = x; m.Y = y; m.Placed = true; Save(); }
         // Передвинули один сервис: остальные остаются там, где их видно сейчас. at: место каждого относительно сервера.
         public static void Arrange(string id, Dictionary<Service, System.Windows.Vector> at)
